@@ -2176,8 +2176,9 @@ func TestOwnJobsByOS(t *testing.T) {
 	}
 }
 
-func TestPhoneFlashlightService(t *testing.T) {
+func TestPhoneServicesByBuild(t *testing.T) {
 	const camera = "/System/Library/LaunchDaemons/com.apple.cameracaptured.plist"
+	const wifi = "/System/Library/LaunchDaemons/com.apple.wifid.plist"
 	const flashlight = "com.apple.coremedia.flashlight"
 	root := t.TempDir()
 	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
@@ -2188,7 +2189,14 @@ func TestPhoneFlashlightService(t *testing.T) {
 		}
 	}
 	services := map[string]any{"#Then": map[string]any{flashlight: true, "other.camera.service": true}}
-	daemons := map[string]any{camera: map[string]any{"MachServices": services}}
+	daemons := map[string]any{
+		camera: map[string]any{"MachServices": services},
+		wifi: map[string]any{
+			"Label":                "com.apple.wifid",
+			"EnvironmentVariables": map[string]any{"OTHER": "keep"},
+			"MachServices":         map[string]any{"com.apple.private.corewifi-xpc": true},
+		},
+	}
 	if err := writePlist(cache, map[string]any{"LaunchDaemons": daemons}); err != nil {
 		t.Fatal(err)
 	}
@@ -2208,10 +2216,22 @@ func TestPhoneFlashlightService(t *testing.T) {
 		if _, err := plist.Unmarshal(raw, &doc); err != nil {
 			t.Fatal(err)
 		}
-		job := doc["LaunchDaemons"].(map[string]any)[camera].(map[string]any)
+		jobs := doc["LaunchDaemons"].(map[string]any)
+		job := jobs[camera].(map[string]any)
 		got := job["MachServices"].(map[string]any)["#Then"].(map[string]any)
 		if _, ok := got[flashlight]; ok != (build == "24B156" || build == "21H16") || got["other.camera.service"] != true {
 			t.Errorf("%s: unexpected camera services %v", build, got)
+		}
+		wifid := jobs[wifi].(map[string]any)
+		want := map[string]any{"OTHER": "keep"}
+		if build == "23G90" {
+			want["FEATUREFLAGS_ENABLED"] = "CoreWiFi/UnifiedAPI"
+		}
+		if !reflect.DeepEqual(wifid["EnvironmentVariables"], want) || job["EnvironmentVariables"] != nil {
+			t.Errorf("%s: unexpected environment for wifid or camera: %v, %v", build, wifid["EnvironmentVariables"], job["EnvironmentVariables"])
+		}
+		if wifid["MachServices"].(map[string]any)["com.apple.private.corewifi-xpc"] != true {
+			t.Errorf("%s: lost the CoreWiFi service", build)
 		}
 	}
 }

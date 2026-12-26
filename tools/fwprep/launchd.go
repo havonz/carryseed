@@ -462,7 +462,7 @@ func pruneLaunchdCache(root string) error {
 	} else if legacyMedia {
 		wantVersion = "p1-2-v20-20G81-media1\n"
 	} else if noFlashlight {
-		wantVersion = "p1-2-v20-23G90-flash1\n"
+		wantVersion = "p1-2-v20-23G90-flash1-wifi1\n"
 	}
 	if profile.vision {
 		wantVersion = "p1-2-v20-vision2\n"
@@ -711,6 +711,19 @@ func pruneLaunchdDocFor(doc map[string]any, profile launchdProfile) {
 			// before accepting input. Keep its original launch conditions.
 			if profile.d27Build == "22G100" && label == "com.apple.dmd" {
 				continue
+			}
+			// 23G90 ships UnifiedAPI enabled but wifid reads it as off here.
+			// mDNSResponder waits for the interface name before accepting
+			// Bonjour registrations. Only wifid needs the firmware default.
+			if profile.d27Build == "23G90" && label == "com.apple.wifid" {
+				env, _ := job["EnvironmentVariables"].(map[string]any)
+				if env == nil {
+					env = make(map[string]any)
+					job["EnvironmentVariables"] = env
+				}
+				if _, set := env["FEATUREFLAGS_ENABLED"]; !set {
+					env["FEATUREFLAGS_ENABLED"] = "CoreWiFi/UnifiedAPI"
+				}
 			}
 			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (vision && visionKeepLabels[label]) || (tv && tvKeepLabels[label]) {
 				continue

@@ -243,6 +243,11 @@ sockets and network:
   configd can select the primary service. On a direct route, the daemon publishes a
   supplemental resolver matching the root domain. It checks the link and both keys every
   10 seconds, including after a configd restart.
+- On iPhone 14 build 23G90, `mDNSResponder` waits for CoreWiFi to return the
+  interface name before accepting Bonjour registrations. The virtual device
+  reports the CoreWiFi XPC service as disabled even though the firmware enables
+  it. At the next boot, `fwprep job` restores `CoreWiFi/UnifiedAPI` for `wifid`
+  alone. Applying this override to all processes changes unrelated app features.
 - Listening sockets accept connections from the device itself only (loopback), so firmware
   services that bind every interface (`lockdownd`, remote pairing) are not exposed
   outside the VM.
