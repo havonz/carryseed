@@ -13,6 +13,7 @@ import (
 // numbers, the chip's number (and with it the UDID), the network addresses and the platform's UUID.
 // Without one, as for every device made before 0.12.5, all units of a model have the same.
 var unitID string
+var unitECID uint64
 
 // The characters of a serial number: no vowels, which make words, and no I or O.
 const serialDigits = "0123456789BCDFGHJKLMNPQRSTVWXYZ"
@@ -64,6 +65,9 @@ func unitUUID(any string) string {
 
 // unitStamp is a registry's stamp for this unit.
 func unitStamp(stamp string) string {
+	if unitECID != 0 {
+		return fmt.Sprintf("%s%s\necid=%016X\n", stamp, unitID, unitECID)
+	}
 	if unitID == "" {
 		return stamp
 	}

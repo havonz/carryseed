@@ -855,9 +855,28 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 			{"model", vData(model)}, {"compatible", vData(compatible)},
 			{"IOPolledInterface", vStr("")}},
 		children: services}
-	if watch || unitID != "" {
+	if watch || unitID != "" || unitECID != 0 {
 		// MobileGestalt reads the serial number off the IOPlatformExpertDevice.
 		platform.chain = cat(platform.chain[1:], "AppleARMPE", "IOPlatformExpertDevice")
+	}
+	if strings.HasPrefix(cstr(model), "iPhone") {
+		// The platform service and the device tree are siblings in this registry.
+		// Readers starting at IOPlatformExpertDevice need the same chip data as
+		// MobileGestalt gets from /chosen, including after a device is copied.
+		for _, chosen := range tree.children {
+			if chosen.name != "chosen" {
+				continue
+			}
+			if unitECID != 0 {
+				chosen.props.set("unique-chip-id", vData(u64(unitECID)))
+			}
+			for _, key := range []string{"chip-id", "unique-chip-id", "board-id"} {
+				if v, i := chosen.props.get(key); i >= 0 {
+					platform.props.set(key, v)
+				}
+			}
+			break
+		}
 	}
 	if watch {
 		// And the chip's name (HardwarePlatform), which Podcasts on a watch takes for granted: it
@@ -1154,11 +1173,11 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "7\n"
+const registryVersion = "8\n"
 
 // The same for the x1 generation's trees (the iPhone Duo's, which was the first: its roots
 // carry this stamp, and the phones of its year).
-const x1RegistryVersion = "duo-5\n"
+const x1RegistryVersion = "duo-6\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
@@ -1228,7 +1247,10 @@ func refreshRegistry(root, tree string) (bool, error) {
 		}
 		return true, writeRegistry(dir, dt, nil)
 	}
-	if regOK && err == nil && string(stamp) == registryVersion {
+	if unitECID != 0 && tree == "" {
+		return false, fmt.Errorf("cannot set a UDID without the retained device tree: %w", keptErr)
+	}
+	if regOK && err == nil && string(stamp) == registryVersion && unitECID == 0 {
 		return false, nil
 	}
 	if tree != "" {
@@ -1241,7 +1263,7 @@ func refreshRegistry(root, tree string) (bool, error) {
 		return false, fmt.Errorf("registry.bin is missing or invalid (%w) and no device tree is available", regErr)
 	}
 	switch string(stamp) {
-	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n":
+	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n":
 		return true, migrateRegistry(dir)
 	default:
 		return false, fmt.Errorf("cannot migrate registry version %q without its device tree", stamp)
@@ -1342,8 +1364,17 @@ func registryCmd(args []string) error {
 	root := fl.String("root", "", "the root whose registry to make again if an older fwprep made it")
 	camera := fl.Bool("camera", false, "include the experimental D27 camera and preview scaler in an output registry")
 	unit := fl.String("unit", "", "what tells this device from others of its model: its serial numbers are made from it")
+	ecid := fl.String("ecid", "", "iPhone unique chip ID as 16 hexadecimal digits")
 	fl.Parse(args)
 	unitID = *unit
+	unitECID = 0
+	if *ecid != "" {
+		n, err := strconv.ParseUint(*ecid, 16, 64)
+		if err != nil || len(*ecid) != 16 || n == 0 || n == ^uint64(0) {
+			return fmt.Errorf("invalid unique chip ID %q", *ecid)
+		}
+		unitECID = n
+	}
 	if *root != "" {
 		if *camera || fl.NArg() > 1 {
 			usage()

@@ -96,8 +96,9 @@ def main(argv: list[str]) -> int:
             major = int(device["os"]["version"].split(".")[0])
             if major < 26:
                 print("MODEL_LEGACY_GPU=true")
-            if major in (16, 17):
-                print("MODEL_LEGACY_LOADER=true")
+            # iOS 26 needs IORegistryEntryPropertyKeys to read the chip identity.
+            if major in (16, 17, 26):
+                print("MODEL_LOCAL_KERNEL=true")
         print(f"MODEL_FAMILY={shlex.quote(device['family'])}")
         print(f"MODEL_PACKAGES={'true' if device['capabilities']['packages'] else 'false'}")
         print(f"MODEL_EXCLAVE={shlex.quote(exclave)}")

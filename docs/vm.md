@@ -44,8 +44,9 @@ the device could load an HTTPS page.
 
 The release-based build checks the upstream app's signature and build number and updates
 the installation tools in a copy of its Linux image. By default the original `ikernel`
-runs iOS 18, 26 and 27. Its Darwin release remains 27.2.0. iOS 16 and 17 use a second,
-locally compiled `ikernel` for their older loader ABI.
+runs iOS 18 and 27. Its Darwin release remains 27.2.0. A locally compiled kernel
+supplies the older loader ABI on iOS 16 and 17 and the IOKit property key lookup
+that MobileGestalt uses to read chip identifiers on iOS 26.
 
 To use this checkout's `ikernel` on **all** devices, including the multithreaded
 `execve` fix on iOS 27, build the local variant in its own output directory.

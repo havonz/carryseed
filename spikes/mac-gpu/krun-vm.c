@@ -369,12 +369,21 @@ int main(int argc, char** argv) {
   // are made from it, fwprep registry -unit), as carryseed.unit=.
   const char* unit = getenv("CARRYSEED_UNIT");
   if (unit && strspn(unit, "0123456789ABCDEF-") != strlen(unit)) unit = NULL;
+  char ecid_arg[40] = "";
+  const char* ecid = getenv("CARRYSEED_ECID");
+  if (ecid && *ecid) {
+    if (strlen(ecid) != 16 || strspn(ecid, "0123456789ABCDEF") != 16) {
+      fprintf(stderr, "krun-vm: invalid CARRYSEED_ECID\n");
+      return 1;
+    }
+    snprintf(ecid_arg, sizeof ecid_arg, " carryseed.ecid=%s", ecid);
+  }
   const char* shell_env = getenv("CARRYSEED_DEBUG_SHELL");
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s%s%s%s%s",
-                    refresh, firmware_arg,
+                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
+                    refresh, firmware_arg, ecid_arg,
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
                     packages && *packages ? " carryseed.packages=" : "", packages && *packages ? packages : "",
                     device && *device ? " carryseed.device=" : "", device && *device ? device : "",

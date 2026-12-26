@@ -141,6 +141,13 @@ iPhone, stop it, then click **Duplicate**. Each device has its own apps, files,
 settings and (since 0.12.5) serial number, and they run side by side. A copy is made beside the device
 it is a copy of, on the same volume.
 
+To change an iPhone's UDID, stop it and click **UDID…** beside its CPU setting.
+You can also right-click the iPhone and choose **Edit UDID…**. Keep the first
+eight digits and the hyphen, then enter 16 hexadecimal digits. Click **Save**
+and start the phone. Clear the field and save to restore the automatic UDID.
+Changing the UDID can require you to reconnect services. New iPhones and copies
+get their own automatic UDIDs, even when the original has a custom one.
+
 With one device, Carryseed opens it directly. With several, it opens again the
 ones running when you quit, or else the device list. Closing a device's window
 stops that device.
@@ -332,7 +339,7 @@ delete it.
 
 Snapshots lie beside the device's disk, on the same volume, and go with the device when you move
 it. They are no backup: if that volume is lost, so are they, and **Move to Trash** takes them
-with the device. The device's name, model, memory and CPUs do not go back with a snapshot.
+with the device. The device's name, model, UDID, memory and CPUs do not go back with a snapshot.
 
 An agent can use them too, before it tries something: `carryseed snapshot save`, `list`,
 `restore` and `delete` ([Let an agent operate a device](agents.md)). An agent cannot delete the

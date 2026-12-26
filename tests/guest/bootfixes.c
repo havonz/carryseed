@@ -324,6 +324,17 @@ int main(int argc, char** argv) {
               cs && CFGetTypeID(cs) == CFNumberGetTypeID() && CFNumberGetValue(cs, kCFNumberSInt32Type, &csub) &&
               ctype == 0x0100000C && csub == 2);
     printf("iokit root cpu: type=%#x sub=%d -> %s\n", ctype, csub, ok ? "ok" : "FAIL");
+    CFStringRef keysName = CFSTR("IORegistryEntryPropertyKeys");
+    CFTypeRef keys = root ? IORegistryEntryCreateCFProperty(root, keysName, kCFAllocatorDefault, 0) : NULL;
+    int listed = 0;
+    if (keys && CFGetTypeID(keys) == CFArrayGetTypeID()) {
+      CFRange range = CFRangeMake(0, CFArrayGetCount(keys));
+      listed = CFArrayContainsValue(keys, range, CFSTR("OSKernelCPUType")) &&
+               !CFArrayContainsValue(keys, range, keysName);
+    }
+    printf("iokit property keys: %s\n", listed ? "ok" : "FAIL");
+    bad += !listed;
+    if (keys) CFRelease(keys);
     if (ct) CFRelease(ct);
     if (cs) CFRelease(cs);
     // The common root and IODeviceTree:/ are distinct. A local lookup on the

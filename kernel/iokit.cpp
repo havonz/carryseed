@@ -3780,9 +3780,21 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         options = rd.u32();
       }
       const Value* v = nullptr;
-      Value snapshot;
-      for (int c = node; c >= 0 && !v; c = (options & 2) ? g_nodes[c].parent : -1)
-        v = node_properties(c, snapshot).get(nm.c_str());
+      Value snapshot, keys;
+      if (nm == "IORegistryEntryPropertyKeys") {
+        // iOS 26 enumerates the keys before reading a device-tree property.
+        // Use this entry's current properties, including any dynamic values.
+        keys.t = Value::kArray;
+        for (const auto& item : node_properties(node, snapshot).dict) {
+          auto& key = keys.arr.emplace_back();
+          key.t = Value::kString;
+          key.s = item.first;
+        }
+        v = &keys;
+      } else {
+        for (int c = node; c >= 0 && !v; c = (options & 2) ? g_nodes[c].parent : -1)
+          v = node_properties(c, snapshot).get(nm.c_str());
+      }
       // IORegistryGetRootEntry returns the common root. A recursive search must
       // reach the requested plane's children, without leaking properties across planes.
       if (!v && (options & 3) == 1 && (plane == "IODeviceTree" || plane == "IOService")) {

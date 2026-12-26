@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AppKit
+import CryptoKit
 
 // The models themselves are Models.swift's (the table, tools/fwprep/devices.json).
 @MainActor
@@ -9,6 +10,19 @@ final class Device {
     let model: DeviceModel
     let legacy: Bool
     var id: String { folder.lastPathComponent }
+    var automaticUDID: String {
+        // Match fwprep's unitFill("unique-chip-id") so a stopped phone can show
+        // its existing UDID without starting it or reading its disk.
+        var ecid: UInt64 = 0x001A2B3C4D5E6F70
+        if let unit = string(forKey: GuestVM.unitKey), !unit.isEmpty {
+            let bytes = SHA256.hash(data: Data((unit + "/unique-chip-id").utf8))
+            ecid &= 0xFFFFFF0000000000
+            for (offset, byte) in bytes.prefix(5).enumerated() {
+                ecid |= UInt64(byte) << (8 * offset)
+            }
+        }
+        return String(format: "%08X-%016llX", model.chipID, ecid)
+    }
     /// Where its disk and GPU caches are: its own folder, or the one made for it in the folder
     /// chosen at New Device ("storage" in device.plist: another volume, say). Its settings stay
     /// in `folder` either way, so the list knows the device while that volume is away.
@@ -299,6 +313,7 @@ final class DeviceStore {
         values["created"] = Date()
         // A device of its own, a copy too: other serial numbers than any other's.
         values[GuestVM.unitKey] = folder.lastPathComponent
+        values["udid"] = nil
         for key in [Device.snapshotKey, Device.snapshotChangedKey] { values[key] = nil }
         if let snapshot { for (key, value) in Device.diskSettings(snapshot.settings) { values[key] = value } }
         // A chosen folder gets "Carryseed/<id>" in it; a copy of a device kept in one goes
@@ -410,6 +425,31 @@ final class DeviceStore {
     func rename(_ device: Device, to name: String) throws {
         var values = device.values
         values["name"] = name
+        try device.save(values)
+    }
+
+    func setUDID(_ input: String, for device: Device) throws {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let udid = trimmed.isEmpty ? device.automaticUDID : trimmed.uppercased()
+        let prefix = String(format: "%08X-", device.model.chipID)
+        guard device.model.family == .phone, udid.hasPrefix(prefix), udid.utf8.count == 25,
+              let ecid = UInt64(udid.suffix(16), radix: 16), ecid != 0, ecid != .max,
+              String(format: "%016llX", ecid) == udid.suffix(16) else {
+            throw NSError(domain: "Carryseed", code: 20, userInfo: [
+                NSLocalizedDescriptionKey: "Use \(prefix) followed by 16 hexadecimal digits. All zeros and all Fs are reserved."])
+        }
+        if let other = devices.first(where: {
+            $0 !== device && $0.model.family == .phone && ($0.string(forKey: "udid") ?? $0.automaticUDID) == udid
+        }) {
+            throw NSError(domain: "Carryseed", code: 21, userInfo: [
+                NSLocalizedDescriptionKey: "This UDID is already in use by \(other.name)."])
+        }
+        let lock = try Device.lock(device.storage)
+        defer { try? lock.close() }
+        let diskLock = try Device.lockDisk(device.storage)
+        defer { try? diskLock?.close() }
+        var values = device.values
+        values["udid"] = udid == device.automaticUDID ? nil : udid
         try device.save(values)
     }
 

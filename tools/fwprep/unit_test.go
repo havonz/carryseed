@@ -4,9 +4,53 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 )
+
+func TestPhoneChipIdentity(t *testing.T) {
+	defer func() { unitID, unitECID = "", 0 }()
+	dt := &dtNode{props: []dtProp{{name: "model", value: []byte(phoneModel)}},
+		children: []*dtNode{{props: []dtProp{{name: "name", value: []byte("chosen")},
+			{name: "chip-id", placeholder: true}, {name: "unique-chip-id", placeholder: true}}}}}
+	unitID = "A1"
+	auto := unitFill("unique-chip-id", fills["unique-chip-id"])
+	original := unitStamp(stampFor(dt))
+	check := func(want []byte) {
+		t.Helper()
+		r := buildRegistry(dt, false)
+		for _, node := range []*regNode{r.children[0], r.children[1].children[0]} {
+			chip, _ := node.props.get("chip-id")
+			ecid, _ := node.props.get("unique-chip-id")
+			if !bytes.Equal(chip.(vData), u32(0x8110)) || !bytes.Equal(ecid.(vData), want) {
+				t.Fatalf("%s: chip %x, ECID %x, want %x", node.name, chip, ecid, want)
+			}
+		}
+	}
+	check(auto)
+	unitECID = 0x00123456789abcde
+	check(u64(unitECID))
+	if unitStamp(stampFor(dt)) == original {
+		t.Fatal("setting the ECID would reuse the old registry")
+	}
+	unitECID = 0
+	check(auto)
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	if err := os.WriteFile(tree, tinyTree(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := installRegistry(root, tree); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"123", "0000000000000000", "FFFFFFFFFFFFFFFF", "00000000invalid!"} {
+		if err := registryCmd([]string{"-ecid", id, "-root", root}); err == nil {
+			t.Errorf("accepted invalid ECID %q", id)
+		}
+	}
+}
 
 func TestUnitsOfAModelDiffer(t *testing.T) {
 	defer func() { unitID = "" }()

@@ -47,6 +47,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     private let memory = NSStepper()
     private let cpuText = NSTextField(labelWithString: "")
     private let memoryText = NSTextField(labelWithString: "")
+    private lazy var editUDID = button("UDID…", #selector(editDeviceUDID(_:)))
     private lazy var rename = button("Rename…", #selector(renameSelected))
     private lazy var duplicate = button("Duplicate", #selector(duplicateSelected))
     private lazy var move = button("Move…", #selector(moveSelected))
@@ -209,9 +210,11 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
             stepper.action = #selector(changeResource(_:))
             stepper.setAccessibilityLabel(stepper === cpu ? "CPUs" : "Memory in MiB")
         }
-        let resources = NSStackView(views: [memoryText, memory, cpuText, cpu])
+        editUDID.controlSize = .small
+        let resources = NSStackView(views: [memoryText, memory, cpuText, cpu, editUDID])
         resources.setHuggingPriority(.required, for: .horizontal)
         resources.setCustomSpacing(20, after: memory)
+        resources.setCustomSpacing(16, after: cpu)
         let note = label("Changes apply at the next start.", size: 11, color: .tertiaryLabelColor)
 
         let more = NSStackView(views: [rename, duplicate, move, reveal, delete])
@@ -395,6 +398,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         firstStart.isHidden = unavailable == nil && (device.installed || !device.connected)
         snapshots.isHidden = !device.installed || !device.connected
         duplicate.isEnabled = stopped && device.installed && !device.moving
+        editUDID.isHidden = device.model.family != .phone
+        editUDID.isEnabled = stopped && device.connected && !device.moving
+        editUDID.toolTip = stopped ? nil : "Stop the iPhone to change its UDID."
         move.isEnabled = stopped && device.connected && !device.moving
         delete.isEnabled = stopped && !device.moving
         cpu.integerValue = device.cpu
@@ -442,6 +448,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
             enabled: device.installed && device.connected)
         menu.addItem(.separator())
         addItem("Rename…", symbol: "pencil", action: #selector(contextRename(_:)))
+        if device.model.family == .phone {
+            addItem("Edit UDID…", symbol: "number", action: #selector(editDeviceUDID(_:)),
+                    enabled: stopped && device.connected && !device.moving)
+        }
         addItem("Duplicate", symbol: "plus.square.on.square", action: #selector(contextDuplicate(_:)),
             enabled: stopped && device.installed && !device.moving)
         addItem("Move…", symbol: "folder", action: #selector(contextMove(_:)),
@@ -562,6 +572,34 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         // Still going (a copy, not a rename on one volume): show how far.
         if device.moving { window.beginSheet(sheet.window) }
         refreshStates()
+    }
+
+    @objc private func editDeviceUDID(_ sender: Any) {
+        guard let device = ((sender as? NSMenuItem)?.representedObject as? Device) ?? selected,
+              device.model.family == .phone else { return }
+        let alert = NSAlert()
+        alert.messageText = "UDID for \(device.name)"
+        alert.informativeText = "Leave blank to use the automatic UDID. Changing it may require you to reconnect services."
+        let field = NSTextField(string: device.string(forKey: "udid") ?? "")
+        field.placeholderString = device.automaticUDID
+        field.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        field.frame = NSRect(x: 0, y: 0, width: 284, height: 24)
+        field.setAccessibilityLabel("UDID")
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        while alert.runModal() == .alertFirstButtonReturn {
+            guard delegate.state(of: device) == "Stopped", device.connected, !device.moving else { return }
+            do {
+                try store.setUDID(field.stringValue, for: device)
+                delegate.devicesChanged()
+                return
+            } catch {
+                alert.informativeText = error.localizedDescription
+                field.selectText(nil)
+            }
+        }
     }
 
     @objc private func renameSelected() {

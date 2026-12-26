@@ -25,10 +25,10 @@ if ! MODEL="$(python3 -I /opt/idroid/docker/devices.py shell "$DEVICE")"; then
 fi
 eval "$MODEL"
 
-# Source builds already have the older loader ABI. A release-based VM
-# keeps its original ikernel for systems which do not need that ABI.
+# A release-based VM keeps the stock kernel where neither the older loader
+# ABI nor the IOKit property list used by iOS 26 is needed.
 IKERNEL=/usr/local/bin/ikernel
-if [ "${MODEL_LEGACY_LOADER:-false}" = true ] && [ -x /opt/idroid/legacy/ikernel ]; then
+if [ "${MODEL_LOCAL_KERNEL:-false}" = true ] && [ -x /opt/idroid/legacy/ikernel ]; then
   IKERNEL=/opt/idroid/legacy/ikernel
 fi
 
@@ -141,7 +141,14 @@ fi
 # The IOKit registry of this fwprep: made again when an older one made it (new services,
 # such as the motion coprocessor's compass), before the camera's services join it.
 # (IDROID_UNIT, vm/init: the Mac app's name for the device, which its serial numbers come from.)
-fwprep registry ${IDROID_UNIT:+-unit "$IDROID_UNIT"} -root "$ROOT_DIR" || echo "fwprep registry failed; booting with the registry as it is" >&2
+if ! fwprep registry ${IDROID_UNIT:+-unit "$IDROID_UNIT"} ${IDROID_ECID:+-ecid "$IDROID_ECID"} -root "$ROOT_DIR"; then
+  # A device with the wrong identity can displace another device on a service.
+  if [ -n "${IDROID_ECID:-}" ]; then
+    echo "Could not apply the device UDID." >&2
+    exit 1
+  fi
+  echo "fwprep registry failed; booting with the registry as it is" >&2
+fi
 
 # WebKit draws pages on the GPU, as the firmware does (an older root may have bitmaps set).
 fwprep drawing -root "$ROOT_DIR" -accelerated=true

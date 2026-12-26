@@ -97,6 +97,8 @@ refresh=$(sed -n 's/.*carryseed\.refresh=\([0-9]*\).*/\1/p' /proc/cmdline)
 # carryseed.unit= (krun-vm's CARRYSEED_UNIT): what tells this device from others of its model.
 unit=$(sed -n 's/.*carryseed\.unit=\([0-9A-F-]*\).*/\1/p' /proc/cmdline)
 [ -z "$unit" ] || export IDROID_UNIT="$unit"
+ecid=$(sed -n 's/.*carryseed\.ecid=\([0-9A-F]*\).*/\1/p' /proc/cmdline)
+[ -z "$ecid" ] || export IDROID_ECID="$ecid"
 # carryseed.firmware= (krun-vm's CARRYSEED_FIRMWARE): the size of the firmware file /dev/vdc is, to
 # install from in place of a download.
 firmware=$(sed -n 's/.*carryseed\.firmware=\([0-9]*\).*/\1/p' /proc/cmdline)

@@ -193,7 +193,7 @@ func TestGenerationOfATree(t *testing.T) {
 		}
 		want := map[string]string{"phone": registryVersion, "pad": padRegistryVersion, "watch": watchRegistryVersion, "vision": visionRegistryVersion, "tv": tvRegistryVersion, "home": homeRegistryVersion}[m.Family]
 		if x1 {
-			want = "duo-5\n" // what the Duo's roots on disk carry
+			want = x1RegistryVersion
 		}
 		if got := stampFor(tree(m.Identifier)); got != want {
 			t.Errorf("%s: stamp %q, want %q", m.Identifier, got, want)

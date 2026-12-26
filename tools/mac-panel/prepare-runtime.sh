@@ -25,8 +25,8 @@ docker run --rm --platform linux/arm64 -e CARRYSEED_IKERNEL="${CARRYSEED_IKERNEL
     strip /tmp/build/ikernel
     ./with-apfs.sh test ./...
     CGO_ENABLED=1 ./with-apfs.sh build -trimpath -ldflags="-s -w" -o /tmp/fwprep .
-    # Normally only iOS 16 and 17 need the local loader. The local profile
-    # uses the same compiled executable for every device, including iOS 27.
+    # The release profile uses the local kernel for the older loader and
+    # iOS 26 IOKit. The local profile uses it for every device.
     if [ "$CARRYSEED_IKERNEL" = local ]; then
         destination=/usr/local/bin/ikernel
         echo "rm $destination" > /tmp/commands

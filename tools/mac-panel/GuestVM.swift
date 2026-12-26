@@ -429,7 +429,8 @@ final class GuestVM: NSObject {
                                             firmware: device.hasFirmwareFile ? device.firmwareFile : nil, log: log,
                                             cpu: cpu, memory: memory, model: device.model, bridges: bridges,
                                             display: displaySocket, packages: packages,
-                                            unit: device.string(forKey: Self.unitKey)) { report("Running") }
+                                            unit: device.string(forKey: Self.unitKey),
+                                            udid: device.string(forKey: "udid")) { report("Running") }
                 gpu = nil
                 diskLock = nil
                 let callbacks = stopCallbacks
@@ -552,7 +553,8 @@ private final class GPUBoot {
     // krun-vm (spikes/mac-gpu/krun-vm.c): the guest's RAM in shared memory, gpu-host over it, and
     // libkrun's VM with every port a socket in `sockets`. gpu-host's output goes to its log.
     func run(bin: URL, resources: URL, disk: URL, firmware: URL?, log: URL, cpu: Int, memory: Int,
-             model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket, packages: String?, unit: String?, ready: () -> Void) async -> String? {
+             model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket, packages: String?, unit: String?,
+             udid: String?, ready: () -> Void) async -> String? {
         guard !stopRequested else { return nil }
         let home = disk.deletingLastPathComponent().appendingPathComponent("gpu")
         let hostLog = log.deletingLastPathComponent().appendingPathComponent("gpu-host.log")
@@ -574,6 +576,7 @@ private final class GPUBoot {
             env["CARRYSEED_DEVICE"] = model.identifier
             env["CARRYSEED_BUILD"] = model.system.build
             env["CARRYSEED_UNIT"] = unit
+            env["CARRYSEED_ECID"] = udid.map { String($0.suffix(16)) }
             if let firmware {
                 env["CARRYSEED_FIRMWARE"] = firmware.path
                 env["CARRYSEED_FIRMWARE_SIZE"] = String(model.firmware.size)

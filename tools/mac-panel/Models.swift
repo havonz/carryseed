@@ -31,6 +31,7 @@ struct DeviceModel: Decodable, Hashable {
     /// A word more for the New Device list ("Folds and unfolds"), where there is one.
     let detail: String?
     let family: Family
+    let chipID: UInt32
     let cardSymbol: String
     struct Version: Decodable, Hashable {
         let os: System
@@ -54,7 +55,7 @@ struct DeviceModel: Decodable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case identifier, title = "name", name = "deviceName", detail, family, cardSymbol = "symbol", system = "os",
-             generation, panel, versions, experimental, ipsw, ota, download = "firstStart", memoryMB, capabilities, retired
+             generation, panel, versions, experimental, ipsw, ota, download = "firstStart", memoryMB, capabilities, retired, chipID
     }
 
     // Expand only the firmware fields. Model selection, snapshots and copies
