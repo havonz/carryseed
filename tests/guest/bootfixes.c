@@ -326,6 +326,25 @@ int main(int argc, char** argv) {
     printf("iokit root cpu: type=%#x sub=%d -> %s\n", ctype, csub, ok ? "ok" : "FAIL");
     if (ct) CFRelease(ct);
     if (cs) CFRelease(cs);
+    // The common root and IODeviceTree:/ are distinct. A local lookup on the
+    // former must stay local even when a recursive lookup reaches the latter.
+    io_registry_entry_t tree = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/");
+    if (root && tree) {
+      CFStringRef key = CFSTR("serial-number");
+      CFTypeRef direct = IORegistryEntryCreateCFProperty(tree, key, kCFAllocatorDefault, 0);
+      if (direct) {
+        CFTypeRef local = IORegistryEntryCreateCFProperty(root, key, kCFAllocatorDefault, 0);
+        CFTypeRef nested = IORegistryEntrySearchCFProperty(root, "IODeviceTree", key, kCFAllocatorDefault,
+                                                           kIORegistryIterateRecursively);
+        int found = !local && nested && CFEqual(direct, nested);
+        printf("iokit recursive device tree property: %s\n", found ? "ok" : "FAIL");
+        bad += !found;
+        if (local) CFRelease(local);
+        if (nested) CFRelease(nested);
+        CFRelease(direct);
+      }
+    }
+    if (tree) IOObjectRelease(tree);
     if (root) IOObjectRelease(root);
     bad += !ok;
   }

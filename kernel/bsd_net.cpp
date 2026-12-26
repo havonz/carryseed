@@ -1202,6 +1202,29 @@ Sys open_socket(int domain, int type, int protocol) {
 }
 
 
+// Darwin accepts a pair of IPv4 and IPv6 wildcard listeners on one port.
+// Linux normally reserves the IPv4 port for a dual-stack socket. Keep that
+// default except when the second bind actually needs an IPv6-only listener.
+Sys bind_socket(int fd, Address& addr) {
+  if (bind(fd, addr.ptr(), addr.len) == 0) return Sys::ok();
+  const int error = errno;
+  if (error == EADDRINUSE && addr.storage.ss_family == AF_INET6) {
+    const auto* v6 = reinterpret_cast<const sockaddr_in6*>(addr.ptr());
+    int type = 0, reuse = 0, only = 0;
+    socklen_t len = sizeof(int);
+    const int enable = 1;
+    if (v6->sin6_port && IN6_IS_ADDR_UNSPECIFIED(&v6->sin6_addr) &&
+        !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) && type == SOCK_STREAM &&
+        !getsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, &len) && reuse &&
+        !getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, &len) && !only &&
+        !setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &enable, sizeof enable)) {
+      if (bind(fd, addr.ptr(), addr.len) == 0) return Sys::ok();
+      setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, sizeof only);
+    }
+  }
+  return Sys::fail(d::err(error));
+}
+
 // Listening sockets take connections from inside the device only. The firmware's launchd
 // listens for lockdownd (62078) and remote pairing on every interface; on the Android device
 // that would put them on its Wi-Fi. Bound to the loopback interface where the host allows it
@@ -2512,7 +2535,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         bool done = false;
         if ((e = lo_route(fd, addr, n == B_bind, &done))) *out = Sys::fail(e);
         else if (done) *out = Sys::ok();
-        else *out = n == B_bind ? host(bind(fd, addr.ptr(), addr.len)) : lo_connected(fd, addr, connect_socket(fd, addr));
+        else *out = n == B_bind ? bind_socket(fd, addr) : lo_connected(fd, addr, connect_socket(fd, addr));
       }
       return true;
     }

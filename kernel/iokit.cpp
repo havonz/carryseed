@@ -3783,6 +3783,19 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       Value snapshot;
       for (int c = node; c >= 0 && !v; c = (options & 2) ? g_nodes[c].parent : -1)
         v = node_properties(c, snapshot).get(nm.c_str());
+      // IORegistryGetRootEntry returns the common root. A recursive search must
+      // reach the requested plane's children, without leaking properties across planes.
+      if (!v && (options & 3) == 1 && (plane == "IODeviceTree" || plane == "IOService")) {
+        const int bit = plane_bit(plane);
+        std::vector<int> pending = children_in(node, bit);
+        for (size_t i = 0; i < pending.size(); ++i) {
+          const int c = pending[i];
+          v = node_properties(c, snapshot).get(nm.c_str());
+          if (v) break;
+          for (int child : g_nodes[c].children)
+            if (g_nodes[child].planes & bit) pending.push_back(child);
+        }
+      }
       // Once a process for each: the compositor asks its display for two of them (underrun,
       // IdleState) every few frames.
       if (log_on(Log::kMissing) &&

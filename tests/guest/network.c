@@ -85,7 +85,10 @@ static int interfaces(void) {
   if (ip) bad |= memcmp(data + 32, "en0", 4) || memcmp(data + 52, &ip, sizeof ip);
   memset(data, 0, sizeof data);
   memcpy(data, "en0", 3);
-  bad |= ioctl(fd, 0xc02c6938ul, data) || data[16] != 0x20;
+  // The VM reports Wi-Fi when the virtual radio is enabled, Ethernet otherwise.
+  bad |= ioctl(fd, 0xc020699ful, data) || data[16] != 6 || data[20] != 2;
+  unsigned medium = data[24] == 3 ? 0x80 : 0x20;
+  bad |= ioctl(fd, 0xc02c6938ul, data) || data[16] != medium;
   if (mask) bad |= ioctl(fd, 0xc0206925ul, data) || memcmp(data + 20, &mask, 4);
   bad |= ioctl(fd, 0xc0206922ul, data) != -1 || errno != EADDRNOTAVAIL;
   bad |= ioctl(fd, 0xc0206950ul, data) || ioctl(fd, 0xc080696eul, data);
@@ -156,6 +159,25 @@ static int refused(void) {
   return bad;
 }
 
+// A dual-stack server binds IPv4 first, then IPv6 to the same port.
+static int paired_listeners(void) {
+  int v4 = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  int v6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+  int yes = 1;
+  struct sockaddr_in a = {.sin_len = sizeof a, .sin_family = AF_INET};
+  struct sockaddr_in6 b = {.sin6_len = sizeof b, .sin6_family = AF_INET6};
+  socklen_t len = sizeof a;
+  int bad = v4 < 0 || v6 < 0 || setsockopt(v4, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) ||
+            setsockopt(v6, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) ||
+            bind(v4, (struct sockaddr*)&a, len) || listen(v4, 1) || getsockname(v4, (struct sockaddr*)&a, &len);
+  b.sin6_port = a.sin_port;
+  bad = bad || bind(v6, (struct sockaddr*)&b, sizeof b) || listen(v6, 1);
+  if (bad) perror("paired listeners");
+  if (v4 >= 0) close(v4);
+  if (v6 >= 0) close(v6);
+  return bad;
+}
+
 static int datagram(struct sockaddr* addr);
 static int sockopts_and_close_reuse(void);
 static int listener(void);
@@ -166,7 +188,7 @@ int main(int argc, char** argv) {
   struct sockaddr_in v4 = {.sin_len = sizeof v4, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
   struct sockaddr_in6 v6 = {.sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
   int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6) | sockopts_and_close_reuse() |
-            listener() | through_dup(0) | through_dup(1) | interfaces() | routing_socket() | refused();
+            listener() | paired_listeners() | through_dup(0) | through_dup(1) | interfaces() | routing_socket() | refused();
   if (argc == 2) bad |= http(atoi(argv[1]));
   puts(bad ? "FAILED" : "done");
   return bad;
