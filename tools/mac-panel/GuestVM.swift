@@ -248,7 +248,7 @@ final class GuestVM: NSObject {
 
     init(device: Device) {
         self.device = device
-        let logs = URL.homeDirectory.appendingPathComponent("Library/Logs/Carryseed")
+        let logs = URL.homeDirectory.appendingPathComponent("Library/Logs/\(carryseedFolder)")
         log = (device.legacy ? logs : logs.appendingPathComponent(device.id)).appendingPathComponent("vm.log")
     }
 

@@ -10,6 +10,7 @@
   "ota: for a model Apple publishes no IPSW of (the Apple TV), the full OTA update that Apple's",
   "update service (gdmf.apple.com) offers it: its address, size and SHA-1 (the asset's _Measurement),",
   "the device tree's path and size in it; its chip and board numbers are its update's (ApChipID, ApBoardID).",
+  "ios26: alternate OS and IPSW for the separate iPhone 14 build (tools/mac-panel/build.sh).",
   "panel: Apple's published sizes; for iPhone19,2 and iPhone19,3 the height, scale and pixels an",
   "inch are their device trees' (product/artwork-device-subtype, artwork-scale-factor, disp0's",
   "dot-pitch-float) and the width that of Apple's screens of that height (1206 x 2622, 1320 x 2868),",
@@ -60,6 +61,18 @@
     "system": {"name": "141-10327-223.dmg.aea", "size": 8388608000},
     "cryptex": {"name": "141-09773-235.dmg.aea", "size": 2415919104},
     "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216}
+   },
+   "ios26": {
+    "os": {"name": "iOS", "version": "26.6.2", "build": "23G90"},
+    "ipsw": {
+     "url": "https://updates.cdn-apple.com/2026SummerFCS/3e262278-2fba-403b-9896-8aec7e067049/iPhone14,7_26.6.2_23G90_Restore.ipsw",
+     "size": 10412396442,
+     "deviceTree": {"name": "Firmware/all_flash/DeviceTree.d27ap.im4p", "packed": 51407, "size": 51387},
+     "system": {"name": "094-95912-090.dmg.aea", "size": 7784628224},
+     "cryptex": {"name": "094-96468-092.dmg.aea", "size": 2013265920},
+     "appCryptex": {"name": "094-96441-094.dmg", "packed": 7254358, "size": 14680064}
+    },
+    "firstStart": {"downloadGB": 10, "diskGB": 40}
    },
    "panel": {"width": 1170, "height": 2532, "ppi": 460, "scale": 3, "cornerRadius": 142},
    "firstStart": {"downloadGB": 11, "diskGB": 40},

@@ -12,7 +12,7 @@ final class AssistantRecord {
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
     static let kept = 50
 
-    static let folder = URL.applicationSupportDirectory.appendingPathComponent("Carryseed/Records")
+    static let folder = URL.applicationSupportDirectory.appendingPathComponent("\(carryseedFolder)/Records")
 
     private struct Step {
         let at: Double

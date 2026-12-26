@@ -1,12 +1,53 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Build Carryseed for Apple silicon
 
-Carryseed.app needs macOS 27 or later on Apple silicon. It starts its own arm64 Debian 12 guest
+The upstream release requires macOS 27 or later on Apple silicon. This fork also builds for
+macOS 26. Carryseed starts its own arm64 Debian 12 guest
 under libkrun (Hypervisor.framework), with gpu-host drawing iOS's Metal on the Mac's GPU
 ([mac-gpu.md](mac-gpu.md)). Docker is a build dependency only. The bundle contains no iOS
 firmware.
 
+## macOS 26 and iOS 26
+
+Use an Apple silicon Mac with Xcode. The following builds were tested on macOS 26.7.4
+with Xcode 26.3. Place an unmodified, signed upstream Carryseed 0.16.6 application
+in `work/runtime/Carryseed.app`, or point `CARRYSEED_RUNTIME` at its location. Run
+these commands from the repository root. The first command prepares the pinned GPU headers.
+
+```sh
+scripts/gpu-sources.sh reims-vgpu
+CARRYSEED_RUNTIME="$PWD/work/runtime/Carryseed.app" tools/mac-panel/build.sh
+CARRYSEED_IOS=26 CARRYSEED_RUNTIME="$PWD/work/runtime/Carryseed.app" tools/mac-panel/build.sh
+```
+
+| iPhone 14 system | Local app | Folder under `~/Library/Application Support/` |
+| --- | --- | --- |
+| iOS 27.2.1 (24B156), default | `build/mac-panel/Carryseed.app` | `Carryseed` |
+| iOS 26.6.2 (23G90) | `build/mac-panel-ios26/Carryseed-iOS26.app` | `Carryseed-XXTouch26` |
+
+The host build checks the upstream app's signature and build number and recompiles the
+panel, CLI, GPU host and VM launcher. The default build copies both VM images unchanged.
+On macOS 26 the [Metal adapter](mac-gpu.md#macos-26-compatibility-build) supports the
+iPhone 14 shaders tested so far. Apple TV OTA installation requires macOS 27 for LZRaven.
+
+The iOS 26 build also requires Python 3, the iOS SDK and an arm64 Docker engine. It replaces
+only the iPhone 14 firmware selection in the model table. Other models keep their usual
+firmware. The panel and the VM use the same generated table. The script updates the copy
+of `rootfs.img` with the table, `fwprep` and `idroid-installd`, and checks that `ikernel`
+is unchanged. The iOS version and dpkg firmware packages report 26.6.2. The upstream
+kernel still reports Darwin 27.2.0 via `uname -r`.
+
+Each build has its own app identifier, logs and control socket. Use the corresponding
+app's `Contents/MacOS/carryseed` CLI. Keep the two device directories separate, including
+when overriding `CARRYSEED_DATA_DIR`. The local apps are ad hoc signed. Installing an
+upstream update replaces the local changes.
+
 ## Build from the repository root
+
+Leave `CARRYSEED_RUNTIME` unset to bundle locally built VM images and GPU libraries.
+This includes this fork's changes to recursive IOKit property lookup and paired IPv4/IPv6
+listeners in `ikernel`. Set `CARRYSEED_IOS=26` on the final panel build for iOS 26.
+The full toolchain below uses newer SDKs for some guest targets.
 
 Use an Apple silicon Mac with Xcode and the iOS SDK used by the guest helpers,
 plus a running Docker engine with native linux/arm64 builds. Allow several GiB

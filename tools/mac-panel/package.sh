@@ -8,10 +8,8 @@
 # Application certificate in the keychain). NOTARIZE=0 skips notarization.
 set -eu
 
-source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo_dir=$(CDPATH='' cd -- "$source_dir/../.." && pwd)
-output_dir="$repo_dir/build/mac-panel"
-app="$output_dir/Carryseed.app"
+. "$(dirname -- "$0")/build-profile.sh"
+app="$bundle"
 
 : "${APPLE_TEAM_ID:?set APPLE_TEAM_ID}"
 identity=${SIGN_IDENTITY:-"Developer ID Application"}
@@ -23,7 +21,7 @@ fi
 
 GPU_SIGN_IDENTITY="$identity" "$source_dir/build.sh"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
-zip="$output_dir/Carryseed-$version-macos.zip"
+zip="$output_dir/$bundle_name-$version-macos.zip"
 
 # The `carryseed` command first: a program of its own inside the bundle, with no entitlements.
 codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/carryseed"

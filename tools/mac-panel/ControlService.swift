@@ -404,13 +404,6 @@ final class ControlService: @unchecked Sendable {
     static let longSide = 1568.0
     static let shared = ControlService()
 
-    /// Where the socket is: CARRYSEED_CONTROL_SOCKET, else in Application Support. The `carryseed`
-    /// command looks in the same places.
-    static var socketPath: String {
-        if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
-        return URL.applicationSupportDirectory.appendingPathComponent("Carryseed/control.sock").path
-    }
-
     // CARRYSEED_AGENT=see or =control turns the service on for one run (scripts and tests).
     private static let forced = ProcessInfo.processInfo.environment["CARRYSEED_AGENT"]
     static var enabled: Bool { ["see", "control", "develop"].contains(forced) || UserDefaults.standard.bool(forKey: enabledKey) }
@@ -520,7 +513,7 @@ final class ControlService: @unchecked Sendable {
     }
 
     private func start() {
-        let path = Self.socketPath
+        let path = controlSocketPath
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
@@ -592,7 +585,7 @@ final class ControlService: @unchecked Sendable {
         texts = [:]
         lock.unlock()
         if fd >= 0 {
-            unlink(Self.socketPath)
+            unlink(controlSocketPath)
             shutdown(fd, SHUT_RDWR)
             close(fd)
         }
@@ -2169,7 +2162,7 @@ final class ControlService: @unchecked Sendable {
         return answer
     }
 
-    // Every action an agent takes, in ~/Library/Logs/Carryseed/agent.log (typed text as its length).
+    // Every action an agent takes, in the profile’s agent.log (typed text as its length).
     private func log(_ op: String, _ request: [String: Any], _ answer: [String: Any]) {
         var said = request
         said["op"] = nil
@@ -2177,7 +2170,7 @@ final class ControlService: @unchecked Sendable {
         if let risk = said["risk"] as? String { said["risk"] = String(risk.prefix(80)) }
         let result = answer["frame"].map { "frame \($0)" } ?? "\(answer["state"] ?? "done")"
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(op) \(said) -> \(result)\n"
-        let file = URL.homeDirectory.appendingPathComponent("Library/Logs/Carryseed/agent.log")
+        let file = URL.homeDirectory.appendingPathComponent("Library/Logs/\(carryseedFolder)/agent.log")
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let handle = try? FileHandle(forWritingTo: file) {
             _ = try? handle.seekToEnd()

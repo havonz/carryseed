@@ -116,7 +116,7 @@ final class DeviceStore {
     private let directory: URL
     private(set) var devices = [Device]()
 
-    init(root: URL = URL.applicationSupportDirectory.appendingPathComponent("Carryseed")) throws {
+    init(root: URL = URL.applicationSupportDirectory.appendingPathComponent(carryseedFolder)) throws {
         directory = root.appendingPathComponent("Devices")
         if !files.fileExists(atPath: directory.path) {
             try files.createDirectory(at: root, withIntermediateDirectories: true)
@@ -280,7 +280,7 @@ final class DeviceStore {
         var storage: URL?
         if let location {
             try Self.check(location: location)
-            storage = location.appendingPathComponent("Carryseed").appendingPathComponent(folder.lastPathComponent)
+            storage = location.appendingPathComponent(carryseedFolder).appendingPathComponent(folder.lastPathComponent)
         } else if let source, source.external {
             storage = source.storage.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent)
         }
@@ -316,7 +316,7 @@ final class DeviceStore {
             guard !device.moving, device.connected else { throw CocoaError(.fileNoSuchFile) }
             let old = device.storage
             let target = location.map {
-                $0.appendingPathComponent("Carryseed").appendingPathComponent(device.id)
+                $0.appendingPathComponent(carryseedFolder).appendingPathComponent(device.id)
             } ?? device.folder
             guard target.standardizedFileURL.path != old.standardizedFileURL.path else { return completion(nil) }
             if let location { try Self.check(location: location) }
@@ -469,7 +469,7 @@ final class DiskMove: @unchecked Sendable {
             try? files.removeItem(at: stage)
             // And the "Carryseed" folder made for it, if nothing else is in it.
             let made = stage.deletingLastPathComponent()
-            if !intoExisting, made.lastPathComponent == "Carryseed",
+            if !intoExisting, made.lastPathComponent == carryseedFolder,
                (try? files.contentsOfDirectory(atPath: made.path))?.isEmpty == true {
                 try? files.removeItem(at: made)
             }
@@ -486,7 +486,7 @@ final class DiskMove: @unchecked Sendable {
             try? files.removeItem(at: old)
             // The "Carryseed" folder that held it, once nothing else is in it.
             let parent = old.deletingLastPathComponent()
-            if parent.lastPathComponent == "Carryseed",
+            if parent.lastPathComponent == carryseedFolder,
                (try? files.contentsOfDirectory(atPath: parent.path).filter { $0 != ".DS_Store" })?.isEmpty == true {
                 try? files.removeItem(at: parent)
             }

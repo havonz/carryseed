@@ -788,7 +788,7 @@ func jbRefresh(root, jb string) error {
 			return err
 		}
 	}
-	if err := jbVirtualPackages(filepath.Join(jb, "Library/dpkg/status")); err != nil {
+	if err := jbVirtualPackages(root, filepath.Join(jb, "Library/dpkg/status"), "iphoneos-arm64"); err != nil {
 		return err
 	}
 	if err := jbTweakLayout(jb); err != nil {
@@ -958,24 +958,11 @@ func jbWrapper(p string, b []byte) error {
 	return os.Rename(tmp, p)
 }
 
-var jbVirtual = [][3]string{
-	{"firmware", "27.2.1", "Virtual iOS firmware version package"},
-	{"cy+os.ios", "27.2.1", "Virtual iOS operating system package"},
-	{"cy+cpu.arm64", "0", "Virtual arm64 CPU architecture package"},
-	{"org.swift.libswift", "5.0", "Virtual Swift runtime package"},
-	{"libkrw0-plugin", "1.0", "Virtual libkrw plugin placeholder"},
-}
-
 var jbLaunchctlVersion = regexp.MustCompile(`(?m)(^Package: launchctl\n(?:[^\n]+\n)*?^Version: )[^\n]+`)
 
-// jbVirtualPackages separates stanzas, adds the packages iOS itself stands for, and holds
-// launchctl (its stand-in is ours).
-func jbVirtualPackages(statusPath string) error {
-	return jbVirtualPackagesFor(statusPath, "iphoneos-arm64")
-}
-
-// jbVirtualPackagesFor is jbVirtualPackages for the dpkg architecture arch.
-func jbVirtualPackagesFor(statusPath, arch string) error {
+// Each installation advertises its own version to dpkg. A legacy root
+// without SystemVersion.plist keeps the original firmware default.
+func jbVirtualPackages(root, statusPath, arch string) error {
 	raw, err := os.ReadFile(statusPath)
 	if os.IsNotExist(err) {
 		return nil
@@ -996,6 +983,18 @@ func jbVirtualPackagesFor(statusPath, arch string) error {
 		prev = line
 	}
 	txt := b.String()
+	version := installedOS(root).ProductVersion
+	if version == "" {
+		version = "27.2.1"
+	}
+	jbVirtual := [][3]string{
+		{"firmware", version, "Virtual iOS firmware version package"},
+		{"cy+os.ios", version, "Virtual iOS operating system package"},
+		{"cy+cpu.arm64", "0", "Virtual arm64 CPU architecture package"},
+		{"org.swift.libswift", "5.0", "Virtual Swift runtime package"},
+		{"libkrw0-plugin", "1.0", "Virtual libkrw plugin placeholder"},
+	}
+
 	var add strings.Builder
 	for _, p := range jbVirtual {
 		header := "Package: " + p[0] + "\n"

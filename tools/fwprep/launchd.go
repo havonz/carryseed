@@ -457,6 +457,10 @@ func pruneLaunchdCache(root string) error {
 	vision := isVision(root)
 	tv := isTV(root)
 	wantVersion := launchdPruneVersion
+	noFlashlight := installedOS(root).ProductBuildVersion == "23G90" && rootMachine(root) == phoneModel
+	if noFlashlight {
+		wantVersion = "p1-2-v20-23G90-flash1\n"
+	}
 	if vision {
 		wantVersion = "p1-2-v20-vision2\n"
 	}
@@ -501,6 +505,14 @@ func pruneLaunchdCache(root string) error {
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this.
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
+		// On this build the flashlight module waits indefinitely for the
+		// camera service during SpringBoard startup, before the first frame.
+		if noFlashlight {
+			camera, _ := lds["/System/Library/LaunchDaemons/com.apple.cameracaptured.plist"].(map[string]any)
+			services, _ := camera["MachServices"].(map[string]any)
+			enabled, _ := services["#Then"].(map[string]any)
+			delete(enabled, "com.apple.coremedia.flashlight")
+		}
 		ownJobs(root, lds)
 	}
 

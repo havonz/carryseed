@@ -8,15 +8,23 @@
 set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 R="$repo/work/src/reims-vgpu"
-D="$R/target/dist-metal"
-(cd "$R" && cargo xtask dist --platform metal)
+export MACOSX_DEPLOYMENT_TARGET=26.0
+if [ "${1:-}" = --prebuilt ]; then
+    # The release library already targets macOS 11 and exports the same pinned ABI.
+    D="$2"
+else
+    D="$R/target/dist-metal"
+    (cd "$R" && cargo xtask dist --platform metal)
+fi
 mkdir -p "$repo/build"
 flags="-arch arm64 -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter"
 xcrun clang++ $flags -fobjc-arc -I "$D/include" -c "$repo/gpu/host/display_out_mac.mm" \
     -o "$repo/build/display_out_mac.o"
+xcrun clang++ $flags -fobjc-arc -c "$repo/gpu/host/metal_compat.mm" -o "$repo/build/metal_compat.o"
 xcrun clang++ $flags -I "$D/include" -I "$R/crates/reims-vgpu-c/include" \
     -I "$R/crates/reims-vgpu-graphics/include" -I "$R/guest/kext/src" -I "$repo/kernel" \
-    "$repo/gpu/host/gpu-host.cpp" "$repo/build/display_out_mac.o" -L "$D/lib" -lreims_vgpu \
+    "$repo/gpu/host/gpu-host.cpp" "$repo/build/display_out_mac.o" "$repo/build/metal_compat.o" -L "$D/lib" -lreims_vgpu \
     -framework QuartzCore -framework Foundation -framework CoreGraphics -framework Metal \
-    -Wl,-rpath,@executable_path/../lib -o "$D/bin/gpu-host"
+    -Wl,-rpath,@executable_path/../lib -o "$repo/build/gpu-host"
+install -m 755 "$repo/build/gpu-host" "$D/bin/gpu-host"
 echo "$D/bin/gpu-host"

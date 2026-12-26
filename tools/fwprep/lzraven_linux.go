@@ -20,8 +20,7 @@ import (
 )
 
 const (
-	decodePort    = 5556
-	lzravenNumber = 0xD05
+	decodePort = 5556
 	// A block is answered in milliseconds. One that is not within this time has been seen to
 	// stall on a vsock connection under load: it is asked again on a new connection.
 	decodeTimeout = 30 * time.Second

@@ -2696,7 +2696,7 @@ private final class SettingsTabs: NSTabViewController {
         let path = NSTextField(wrappingLabelWithString: command)
         path.isSelectable = true
         path.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        let note = NSTextField(wrappingLabelWithString: "What is on the screen goes to the agent you run, and to the model it uses. Actions are logged in ~/Library/Logs/Carryseed/agent.log.")
+        let note = NSTextField(wrappingLabelWithString: "What is on the screen goes to the agent you run, and to the model it uses. Actions are logged in ~/Library/Logs/\(carryseedFolder)/agent.log.")
         let status = NSTextField(wrappingLabelWithString: "")
         status.identifier = NSUserInterfaceItemIdentifier("AgentStatus")
         for label in [stands, how, note, status] {
@@ -4092,13 +4092,13 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         if start || autoStart { startVM() }
         if ProcessInfo.processInfo.environment["CARRYSEED_ASSISTANT_DEMO"] != nil { assistantPanel.open() }
         // (CARRYSEED_TEST_PASTE=1, for tests that cannot press keys in the window: the
-        // notification dev.carryseed.panel.paste stands for Command-V, or with the object
+        // notification <bundle identifier>.paste stands for Command-V, or with the object
         // "button" for the toolbar's Paste; "copy" for Command-C typed into iOS; "front" and
         // "leave" for the window's becoming the key window and ceasing to be it; "drop PATH" for
         // a file dropped on it; "files" for Device > Files….)
         if pasteHook == nil, ProcessInfo.processInfo.environment["CARRYSEED_TEST_PASTE"] == "1" {
             pasteHook = DistributedNotificationCenter.default().addObserver(
-                forName: Notification.Name("dev.carryseed.panel.paste"), object: nil, queue: .main) { [weak self] note in
+                forName: Notification.Name((Bundle.main.bundleIdentifier ?? "dev.carryseed.panel") + ".paste"), object: nil, queue: .main) { [weak self] note in
                 guard let self else { return }
                 let what = note.object as? String
                 if what == "copy" { self.view.iosCopied() }

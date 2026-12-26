@@ -18,12 +18,6 @@ import Foundation
 
 let serverVersion = "0.16.6"
 
-var socketPath: String {
-    if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
-    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    return support.appendingPathComponent("Carryseed/control.sock").path
-}
-
 struct Failure: Error { let message: String }
 
 /// One request to the app, and its answer.
@@ -35,7 +29,7 @@ func call(_ asked: [String: Any]) throws -> [String: Any] {
             request[key] = URL(fileURLWithPath: (name as NSString).expandingTildeInPath).standardizedFileURL.path
         }
     }
-    let path = socketPath
+    let path = controlSocketPath
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
     address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)

@@ -123,7 +123,11 @@ Hypervisor 框架 API 启动的 Linux 虚拟机里。所以它是签名、公证
 
 ## 快速开始
 
-需要一台 macOS 27 或更高版本的 Apple Silicon Mac（建议 16 GB 内存）和约 40 GB 可用磁盘空间。
+本分支可以在 macOS 26 上[从源码构建](docs/vm.md#macos-26-and-ios-26)。默认的 iPhone 14 运行 iOS 27.2.1。
+设置 `CARRYSEED_IOS=26` 可构建独立的 iOS 26.6.2 测试版，沿用 `Carryseed-XXTouch26` 设备目录。
+两版都支持通过 `CARRYSEED_RUNTIME` 复用同版本官方应用里的 `ikernel`。macOS 26 上暂不支持 Apple TV 的 OTA 安装。
+
+以下 Homebrew 和下载链接提供的是上游发行版。它需要一台 macOS 27 或更高版本的 Apple Silicon Mac（建议 16 GB 内存）和约 40 GB 可用磁盘空间。
 **不需要关闭 SIP**（系统完整性保护），不需要内核扩展，也不需要管理员密码：Carryseed 是普通应用，
 通过苹果自己的 Hypervisor 框架在虚拟机里运行 iOS。
 

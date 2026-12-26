@@ -4,11 +4,12 @@
 Carryseed runs the user space of an unmodified iOS firmware (iOS 27.2.1, iPhone 14) on an
 Apple Silicon Mac, in its own Linux virtual machine, with no CPU emulation. It is a fork of
 [iDroid](https://github.com/tiann/iDroid). This guide covers setting it up and using it. Building
-from source for development is in [building.md](building.md).
+from source for development is in [building.md](building.md). For this fork's experimental
+macOS 26 support and separate iOS 26.6.2 devices, see the [Mac build guide](vm.md#macos-26-and-ios-26).
 
 ## What you need
 
-- An Apple silicon Mac with macOS 27 or newer. Every model runs on any Apple silicon
+- The upstream release requires an Apple silicon Mac with macOS 27 or newer. Every model runs on any Apple silicon
   Mac; the iPhone 18 Pro and iPhone Duo run best on an M5 or later (see
   [Which models your Mac can run](#several-devices)).
 - About 40 GB of free disk space and an internet connection for first setup.

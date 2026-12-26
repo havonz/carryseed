@@ -140,7 +140,11 @@ what it doesn't cover yet is missing.
 
 ## Getting started
 
-You need an Apple Silicon Mac with macOS 27 or later (16 GB of memory recommended) and about 40 GB
+This fork has an [experimental macOS 26 build](docs/vm.md#macos-26-and-ios-26). The iPhone 14
+runs iOS 27.2.1 by default. Set `CARRYSEED_IOS=26` for a separate iOS 26.6.2 build with its own
+devices. Both builds can use the upstream release's `ikernel` via `CARRYSEED_RUNTIME`.
+
+The upstream downloads below need an Apple Silicon Mac with macOS 27 or later (16 GB of memory recommended) and about 40 GB
 of free disk. **No need to turn off SIP** (System Integrity Protection), no kernel extensions and no
 administrator password: Carryseed is an ordinary app, running iOS in a virtual machine through
 Apple's own Hypervisor framework.

@@ -370,7 +370,7 @@ func rhRefresh(root, jb, sec, name string) error {
 	// The packages' tmp is sticky, as /tmp is (rootless's in jbRefresh).
 	os.Chmod(filepath.Join(v, "tmp"), 0o777)
 	jbGuestMode(filepath.Join(v, "tmp"), 0o1777, true)
-	if err := jbVirtualPackagesFor(filepath.Join(jb, "Library/dpkg/status"), "iphoneos-arm64e"); err != nil {
+	if err := jbVirtualPackages(root, filepath.Join(jb, "Library/dpkg/status"), "iphoneos-arm64e"); err != nil {
 		return err
 	}
 

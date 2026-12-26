@@ -30,6 +30,8 @@ var otaDecoder func() (blockDecoder, func(), error)
 var otaPayload = regexp.MustCompile(`^AssetData/payloadv2/payload\.[0-9]{3}$`)
 
 const (
+	// libcompression's algorithm ID is also the wire ID used by krun-vm.
+	lzravenNumber    = 0xD05
 	otaDeviceTreeDir = "AssetData/boot/Firmware/all_flash/"
 	otaLinks         = "AssetData/payloadv2/links.txt"
 )

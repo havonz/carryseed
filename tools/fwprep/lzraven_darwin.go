@@ -10,6 +10,11 @@ package main
 /*
 #cgo LDFLAGS: -lcompression
 #include <compression.h>
+
+static int has_lzraven(void) {
+    if (__builtin_available(macOS 27.0, *)) return 1;
+    return 0;
+}
 */
 import "C"
 
@@ -18,7 +23,14 @@ import (
 	"unsafe"
 )
 
-func init() { otaDecoder = func() (blockDecoder, func(), error) { return macDecode, func() {}, nil } }
+func init() {
+	otaDecoder = func() (blockDecoder, func(), error) {
+		if C.has_lzraven() == 0 {
+			return nil, nil, fmt.Errorf("LZRaven requires macOS 27 or later: %w", errNoDecoder)
+		}
+		return macDecode, func() {}, nil
+	}
+}
 
 func macDecode(algo byte, src, dst []byte) error {
 	if algo != 'm' {
@@ -28,7 +40,7 @@ func macDecode(algo byte, src, dst []byte) error {
 		return fmt.Errorf("pbz: empty block")
 	}
 	n := C.compression_decode_buffer((*C.uint8_t)(unsafe.Pointer(&dst[0])), C.size_t(len(dst)),
-		(*C.uint8_t)(unsafe.Pointer(&src[0])), C.size_t(len(src)), nil, C.COMPRESSION_LZRAVEN)
+		(*C.uint8_t)(unsafe.Pointer(&src[0])), C.size_t(len(src)), nil, C.compression_algorithm(lzravenNumber))
 	if int(n) != len(dst) {
 		return fmt.Errorf("pbz: LZRaven block unpacked to %d bytes, not %d", int(n), len(dst))
 	}

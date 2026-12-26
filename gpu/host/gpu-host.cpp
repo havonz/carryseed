@@ -3565,8 +3565,15 @@ static void exit_on_sigterm() {
   }).detach();
 }
 
+#if defined(__APPLE__)
+void install_metal_compatibility();
+#endif
+
 int main(int argc, char** argv) {
   exit_on_sigterm();
+#if defined(__APPLE__)
+  install_metal_compatibility();
+#endif
   int arg = 1;
   const char* relay = nullptr;
   const char* ram_path = nullptr;

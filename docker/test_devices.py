@@ -85,6 +85,17 @@ class ModelTableTests(unittest.TestCase):
         self.assertEqual(set(pro["members"]) ^ set(pro_max["members"]),
                          {"Firmware/all_flash/DeviceTree.v63ap.im4p", "Firmware/all_flash/DeviceTree.v64ap.im4p"})
 
+    def test_ios26_download_plan(self):
+        phone = devices.load()["iPhone14,7"]
+        phone.update(phone.pop("ios26"))
+        self.assertEqual(devices.title(phone), "iPhone 14 (iOS 26.6.2 / 23G90)")
+        self.assertEqual(devices.members(phone), {
+            "Firmware/all_flash/DeviceTree.d27ap.im4p": 51407,
+            "094-96441-094.dmg": 7254358,
+            "094-96468-092.dmg.aea": 2013265920,
+            "094-95912-090.dmg.aea": 7784628224,
+        })
+
     def test_generations(self):
         # What a generation asks of the Mac is something fw/isa_census.py counts in a cache.
         table = json.loads(devices.table_path().read_text())

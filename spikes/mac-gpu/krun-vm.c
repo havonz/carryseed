@@ -14,6 +14,11 @@
 // On vsock port 5556 (SOCKETS-DIR/decode.sock) the Mac decodes LZRaven blocks for the guest's
 // fwprep, which installs the Apple TV from an OTA update (tools/fwprep/lzraven_linux.go).
 #include <compression.h>
+#include <Availability.h>
+#if __MAC_OS_X_VERSION_MAX_ALLOWED < 270000
+// Use the guest's wire ID (tools/fwprep/ota.go) with older SDKs. The service only runs on 27+.
+#define COMPRESSION_LZRAVEN ((compression_algorithm)0xD05)
+#endif
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -387,12 +392,14 @@ int main(int argc, char** argv) {
   CALL(krun_disable_implicit_vsock, ctx);
   CALL(krun_add_vsock, ctx, 0u);  // no TSI: the guest's kernel is our own
   CALL(krun_add_vsock_port2, ctx, 5555u, sock, false);
-  char decode[1024];
-  snprintf(decode, sizeof decode, "%s/decode.sock", dir);
-  if (start_decoder(decode)) {
-    CALL(krun_add_vsock_port2, ctx, DECODE_PORT, decode, false);
-  } else {
-    perror("krun-vm: decode.sock");  // the VM runs on; only an OTA install needs it
+  if (__builtin_available(macOS 27.0, *)) {
+    char decode[1024];
+    snprintf(decode, sizeof decode, "%s/decode.sock", dir);
+    if (start_decoder(decode)) {
+      CALL(krun_add_vsock_port2, ctx, DECODE_PORT, decode, false);
+    } else {
+      perror("krun-vm: decode.sock");  // the VM runs on; only an OTA install needs it
+    }
   }
   for (size_t i = 0; i < sizeof ports / sizeof *ports; i++) {
     char path[1024];

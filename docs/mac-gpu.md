@@ -16,6 +16,26 @@ returned nil. That one gap was why the Camera showed no picture
 without one; Photo mode then aborts with "Output can't be nil"), why Maps' map was grey, and why
 Games, Measure and Apple Vision Pro did not start.
 
+## macOS 26 compatibility build
+
+The iPhone 14 firmware for iOS 27.2.1 uses AIR 2.9 and Metal language 4.1.
+The 26.7.4 driver accepts AIR 2.8 and Metal 4.0. The library loader checks the
+container, the pipeline compiler checks the LLVM target triple, and function
+specialization also checks the metadata. Changing only the app deployment target
+leaves backboardd unable to load its QuartzCore library.
+
+On macOS 26, `gpu/host/metal_compat.mm` adapts known iOS 27 libraries at
+`newLibraryWithData:error:` inside gpu-host. The library cache sees the original data.
+Only private copies go through conversion. Each changed module gets a fresh pipeline
+cache identity. Unknown layouts go to the original Metal loader. No system libraries,
+firmware files or security settings on the Mac are changed by this adapter.
+The adapter is inactive on macOS 27 and later.
+
+This is an experimental port for the iPhone 14. A shader requiring newer instructions
+or a different compiler layout may still fail. On macOS 26.7.4 the Bluetooth and
+Battery icons in Settings sometimes show only their background. Other device families
+have not been validated with this build. See [the build instructions](vm.md#macos-26-and-ios-26).
+
 ## What exists
 
 On Android, iOS's Metal loads reims-vgpu's guest driver (`reims-graphics.bundle`); ikernel carries

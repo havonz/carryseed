@@ -7,6 +7,12 @@
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH='' cd -- "$here/../.." && pwd)
+mkdir -p "$repo/build"
+xcrun clang -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-non-prototype \
+    -Wl,-headerpad_max_install_names "$here/krun-vm.c" -lcompression -o "$repo/build/krun-vm"
+codesign -f -s - --entitlements "$repo/tools/mac-panel/hypervisor.entitlements" "$repo/build/krun-vm"
+if [ "${1:-}" = --launcher-only ]; then exit 0; fi
+
 src="$repo/work/src/libkrun"
 base=3b6974bc  # stable-1.19.x, 2026-12-14
 if [ ! -d "$src/.git" ]; then
@@ -33,10 +39,6 @@ rm -f .print-cc.mk
 llvm=$(brew --prefix llvm)/lib
 CC_LINUX="$CC_LINUX" LIBCLANG_PATH="$llvm" DYLD_FALLBACK_LIBRARY_PATH="$llvm" \
     cargo build --release --features blk --features net
-mkdir -p "$repo/build"
-xcrun clang -O2 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-non-prototype \
-    -Wl,-headerpad_max_install_names "$here/krun-vm.c" -lcompression -o "$repo/build/krun-vm"
-codesign -f -s - --entitlements "$repo/tools/mac-panel/hypervisor.entitlements" "$repo/build/krun-vm"
 # The guest's network: gvproxy (gvisor-tap-vsock, Apache-2.0), which krun-vm starts with
 # CARRYSEED_GVPROXY=PATH.
 net="$repo/work/src/gvisor-tap-vsock"

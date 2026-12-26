@@ -49,6 +49,22 @@ var panels2 = map[string][2]int{duoDevice: {2007, 2853}}
 // it, it takes the phone for one without a hinge. (From tiann/iDroid#2456, by tiiime.)
 var bootArgs = map[string]string{duoDevice: "display-support=3"}
 
+type systemVersion struct {
+	ProductVersion      string
+	ProductBuildVersion string
+}
+
+// Read the installed root rather than inferring the OS from hardware shared by several releases.
+func installedOS(root string) (sv systemVersion) {
+	b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
+	if err == nil {
+		if _, err := plist.Unmarshal(b, &sv); err == nil {
+			return sv
+		}
+	}
+	return systemVersion{}
+}
+
 // writeIdentity writes or removes the identity beside the registry in dir, which is
 // System/Library/Caches/idroid of a root (or of a directory with nothing else in it).
 func writeIdentity(dir string, dt *dtNode) error {
@@ -59,7 +75,10 @@ func writeIdentity(dir string, dt *dtNode) error {
 	if unitID != "" {
 		uuid = "uuid=" + strings.ReplaceAll(unitUUID(""), "-", "") // gethostuuid
 	}
-	if model == "" || model == phoneModel {
+	// The kernel defaults describe the original phone build only. Keep the
+	// installed version for other builds even when the hardware is the same.
+	sv := installedOS(filepath.Join(dir, "../../../.."))
+	if model == "" || (model == phoneModel && (sv.ProductBuildVersion == "" || sv.ProductBuildVersion == "24B156")) {
 		if uuid != "" {
 			return writeFileAtomic(path, []byte(uuid+"\n"))
 		}
@@ -85,15 +104,8 @@ func writeIdentity(dir string, dt *dtNode) error {
 	if strings.HasPrefix(model, "iPad") {
 		lines = append(lines, "hostname=iPad")
 	}
-	var sv struct {
-		ProductVersion      string
-		ProductBuildVersion string
-	}
-	root := filepath.Join(dir, "../../../..")
-	if b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")); err == nil {
-		if _, err := plist.Unmarshal(b, &sv); err == nil {
-			lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
-		}
+	if sv.ProductVersion != "" && sv.ProductBuildVersion != "" {
+		lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
 	}
 	if p, ok := panelFor(model); ok {
 		lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),

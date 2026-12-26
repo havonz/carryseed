@@ -7,13 +7,32 @@
 #   (cd work/src/gvisor-tap-vsock && go build -o ../../../build/gvproxy ./cmd/gvproxy)
 # All of them link only the system's libraries.
 set -eu
-cd "$(dirname "$0")"
-repo=$(cd ../.. && pwd)
-gpu="$repo/build/mac-panel/Carryseed.app/Contents/Resources/gpu"
-dist="$repo/work/src/reims-vgpu/target/dist-metal"
-krun_vm="$repo/build/krun-vm"
-krun="$repo/work/src/libkrun/target/release/libkrun.dylib"
-gvproxy="$repo/build/gvproxy"
+. "$(dirname -- "$0")/build-profile.sh"
+cd "$source_dir"
+gpu="$bundle/Contents/Resources/gpu"
+
+sign_gpu() {
+    # Only Developer ID signatures have the team ID required for runtime library validation.
+    set -- --force --sign "${GPU_SIGN_IDENTITY:--}"
+    if [ -n "${GPU_SIGN_IDENTITY:-}" ]; then set -- "$@" --options runtime --timestamp; fi
+    for file in "$gpu"/lib/* "$gpu"/bin/*; do
+        if [ "${file##*/}" = krun-vm ]; then
+            codesign "$@" --entitlements hypervisor.entitlements "$file"
+        else
+            codesign "$@" "$file"
+        fi
+    done
+}
+
+if [ "${1:-}" = --sign-only ]; then
+    sign_gpu
+    exit 0
+fi
+
+dist="$repo_dir/work/src/reims-vgpu/target/dist-metal"
+krun_vm="$repo_dir/build/krun-vm"
+krun="$repo_dir/work/src/libkrun/target/release/libkrun.dylib"
+gvproxy="$repo_dir/build/gvproxy"
 rm -rf "$gpu"
 for file in "$dist/bin/gpu-host" "$dist/lib/libreims_vgpu.dylib" "$krun_vm" "$krun" "$gvproxy"; do
     if [ ! -f "$file" ]; then echo "Mac GPU: missing $file" >&2; exit 1; fi
@@ -38,23 +57,14 @@ done
 {
     for project in reims-vgpu metal2vulkan libkrun gvisor-tap-vsock; do
         echo "== $project"
-        cat "$repo/work/src/$project/LICENSE"
+        cat "$repo_dir/work/src/$project/LICENSE"
         echo
     done
-    for text in "$repo"/work/src/reims-vgpu/LICENSES/*.txt; do
+    for text in "$repo_dir"/work/src/reims-vgpu/LICENSES/*.txt; do
         echo "${text##*/}"
         cat "$text"
         echo
     done
 } > "$gpu/LICENSES.txt"
 
-# Only Developer ID signatures have the team ID required for runtime library validation.
-set -- --force --sign "${GPU_SIGN_IDENTITY:--}"
-if [ -n "${GPU_SIGN_IDENTITY:-}" ]; then set -- "$@" --options runtime --timestamp; fi
-for file in "$gpu"/lib/* "$gpu"/bin/*; do
-    if [ "${file##*/}" = krun-vm ]; then
-        codesign "$@" --entitlements hypervisor.entitlements "$file"
-    else
-        codesign "$@" "$file"
-    fi
-done
+sign_gpu

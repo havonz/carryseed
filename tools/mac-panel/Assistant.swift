@@ -157,13 +157,13 @@ final class CodexServer: @unchecked Sendable {
 
     /// An empty folder of Carryseed's own, for the threads to be in.
     private static let folder: URL = {
-        let folder = URL.applicationSupportDirectory.appendingPathComponent("Carryseed/Assistant")
+        let folder = URL.applicationSupportDirectory.appendingPathComponent("\(carryseedFolder)/Assistant")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }()
 
     private static let home: URL = {
-        let home = URL.applicationSupportDirectory.appendingPathComponent("Carryseed/Codex")
+        let home = URL.applicationSupportDirectory.appendingPathComponent("\(carryseedFolder)/Codex")
         try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return home
     }()

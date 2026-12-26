@@ -79,8 +79,15 @@ struct DeviceModel: Decodable, Hashable {
     var missingCPUFeatures: [String] {
         (Self.table.generations[generation]?.cpuFeatures ?? []).filter { !HostCPU.has($0) }
     }
+    var otaRequirement: String? {
+        if #unavailable(macOS 27), ota != nil {
+            return "Installing this model requires macOS 27 or later."
+        }
+        return nil
+    }
     /// Why this Mac cannot run the model, or nil where it can.
     var unavailable: String? {
+        if let otaRequirement { return otaRequirement }
         guard !missingCPUFeatures.isEmpty else { return nil }
         let names = missingCPUFeatures.map { $0.replacingOccurrences(of: "FEAT_", with: "") }.joined(separator: ", ")
         return "Needs a newer Mac: this Mac’s chip lacks the \(names) instructions this \(os) is built with."
@@ -158,7 +165,8 @@ func checkModels(_ arguments: [String]) -> Int32 {
         for model in table.devices {
             let needs = table.generations[model.generation]?.cpuFeatures ?? []
             let missing = needs.filter { !HostCPU.has($0) }
-            let state = missing.isEmpty ? "available" : "unavailable (no \(missing.joined(separator: ", ")))"
+            let state = model.otaRequirement.map { "unavailable (\($0))" }
+                ?? (missing.isEmpty ? "available" : "unavailable (no \(missing.joined(separator: ", ")))")
             print("\(model.identifier)\t\(model.subtitle)\t\(model.panel.width)x\(model.panel.height)@\(model.panel.scale)x\t"
                   + "\(model.generation)\t\(state)")
         }

@@ -127,8 +127,12 @@ func TestModelTable(t *testing.T) {
 
 // What install read of each firmware before there was a table, and the App cryptex since.
 func TestTableKeepsTheFirmwares(t *testing.T) {
+	phone := firmwareSet{11435790353, "141-10327-223.dmg.aea", 8388608000, "141-09773-235.dmg.aea", 2415919104, "141-08824-252.dmg", 16777216, "DeviceTree.d27ap.im4p", 51568, ipswMember{}, "", 0}
+	if modelsByID[phoneDevice].OS.Build == "23G90" {
+		phone = firmwareSet{10412396442, "094-95912-090.dmg.aea", 7784628224, "094-96468-092.dmg.aea", 2013265920, "094-96441-094.dmg", 14680064, "DeviceTree.d27ap.im4p", 51387, ipswMember{}, "", 0}
+	}
 	for device, want := range map[string]firmwareSet{
-		phoneDevice: {11435790353, "141-10327-223.dmg.aea", 8388608000, "141-09773-235.dmg.aea", 2415919104, "141-08824-252.dmg", 16777216, "DeviceTree.d27ap.im4p", 51568, ipswMember{}, "", 0},
+		phoneDevice: phone,
 		duoDevice:   {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "141-28395-112.dmg", 16777216, "DeviceTree.v68ap.im4p", 74522, ipswMember{"141-27521-110.dmg.aea", 553648128, true}, "", 0},
 		"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, ipswMember{}, "", 0},
 		"iPad14,1":  {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "141-08824-252.dmg", 16777216, "DeviceTree.j310ap.im4p", 40079, ipswMember{}, "", 0},
@@ -305,5 +309,48 @@ func TestCameraProfileCopyFollowsTheTable(t *testing.T) {
 		if (err == nil) != want {
 			t.Errorf("%s: the provider's D27 copy: %v, want %v", model, err == nil, want)
 		}
+	}
+}
+
+func TestPhoneUsesInstalledOS(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "System/Library/Caches/idroid")
+	core := filepath.Join(root, "System/Library/CoreServices")
+	for _, folder := range []string{dir, core} {
+		if err := os.MkdirAll(folder, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	version := []byte(`<plist version="1.0"><dict><key>ProductVersion</key><string>26.6.2</string><key>ProductBuildVersion</key><string>23G90</string></dict></plist>`)
+	if err := os.WriteFile(filepath.Join(core, "SystemVersion.plist"), version, 0644); err != nil {
+		t.Fatal(err)
+	}
+	tree := &dtNode{props: []dtProp{{name: "model", value: []byte(phoneModel)}}}
+	if err := writeIdentity(dir, tree); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, identityFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"os_version=26.6.2", "os_build=23G90"} {
+		if !slices.Contains(strings.Split(string(b), "\n"), v) {
+			t.Errorf("expected %s in phone identity", v)
+		}
+	}
+
+	status := filepath.Join(root, "status")
+	if err := os.WriteFile(status, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := jbVirtualPackages(root, status, "iphoneos-arm64"); err != nil {
+		t.Fatal(err)
+	}
+	packages, err := os.ReadFile(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(packages, []byte("Version: 26.6.2\n")) != 2 {
+		t.Error("dpkg does not report the installed iOS version")
 	}
 }
