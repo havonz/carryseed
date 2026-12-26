@@ -829,6 +829,17 @@ var x1ProviderPatch = codePatch{addr: 0x1B0C7E8C4, expect: []uint32{0x656D2E50},
 // The iPhone 18 Pro's cache (iPhone19,2 and its kin, 24B156).
 var pro18CodePatches = []codePatch{x1ProviderPatch, x1GamutPatch(0x184300E90)}
 
+// On 23G90 the shared feature table reports SwiftUI/Solarium off. UIKit then
+// fills the Dock and Spotlight field with an opaque system colour. Keep the
+// renderer's hardware, SDK and app opt-out checks. Setting FEATUREFLAGS_ENABLED
+// for the process would also change unrelated flags, including search ranking.
+const phone26CacheUUID = "c2e2878c02cb3617a42e10e6758c72a5"
+
+var phone26CodePatches = []codePatch{
+	{addr: 0x18DE6CF38, sum: "4af6048c57fcc51bcada76060773f5d634e8619c3435793cc91515292a467460",
+		words: []uint32{0x52800034}}, // mov w20, #1 for the Solarium feature result
+}
+
 // 24B156 main cache UUIDs (iDroid tools/fwprep/cache.go). A family name alone cannot
 // identify the code or the data referenced by a patch.
 const (
@@ -848,6 +859,7 @@ const (
 )
 
 var patchesByCache = map[string][]codePatch{
+	phone26CacheUUID:                   phone26CodePatches,
 	phoneCacheUUID:                     codePatches,
 	padCacheUUID:                       padCodePatches,
 	plusCacheUUID:                      codePatches,

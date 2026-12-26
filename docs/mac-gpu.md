@@ -31,6 +31,22 @@ cache identity. Unknown layouts go to the original Metal loader. No system libra
 firmware files or security settings on the Mac are changed by this adapter.
 The adapter is inactive on macOS 27 and later.
 
+On iPhone 14 build 23G90 (iOS 26.6.2), the Dock, Search button and Spotlight
+field can turn solid white even though Metal loads the glass shaders. UIKit
+sees the SwiftUI Solarium feature as off and draws a solid background before
+the compositor can request those shaders. The build-specific cache patch in
+`tools/fwprep/cache.go` selects the glass style. It applies at the next boot
+of an existing disk. Avoid global `FEATUREFLAGS_ENABLED` overrides, which also
+change the defaults Spotlight uses for ranking suggestions.
+
+After a cold start, check that wallpaper shows through the Dock, the Search
+button has a label and magnifier, and the text and caret inside the Spotlight
+field follow typing, deletion and clearing. Suggestions can be delayed or
+missing on 23G90 when `searchd` restarts. Check the field itself even when the
+suggestions list contains the query, then repeat on the 27.2.1 device.
+On 23G90 the Music icon in the Dock can have a low-contrast note. In Settings,
+the results can also cover the search field while the keyboard is open.
+
 This is an experimental port for the iPhone 14. A shader requiring newer instructions
 or a different compiler layout may still fail. On macOS 26.7.4 the Bluetooth and
 Battery icons in Settings sometimes show only their background. Other device families

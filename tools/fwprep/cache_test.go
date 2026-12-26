@@ -643,6 +643,7 @@ func TestIOSCachePatches(t *testing.T) {
 		name, path, uuid string
 		patches          []codePatch
 	}{
+		{"phone26", "23G90-iPhone14,7/23G90__iPhone14,7", phone26CacheUUID, phone26CodePatches},
 		{"phone", "24B156-iPhone14,7/24B156__iPhone14,7", phoneCacheUUID, codePatches},
 		{"pad", "ipad/24B156__iPad14,1_2", padCacheUUID, padCodePatches},
 		{"air", "ipadair/cache/24B156__iPad16,8_9_10_11", airCacheUUID, airCodePatches},
