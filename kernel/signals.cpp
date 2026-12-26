@@ -62,6 +62,7 @@ namespace {
 // Host-TLS mirror of this thread's ThreadHost so idroid_enter_guest_regs can load
 // ThreadHost* into TPIDR_EL0 even when called from a regular host pthread stack.
 thread_local ThreadHost* g_tls_th = nullptr;
+constexpr int kExecSignal = 62;  // private real-time signal, independent of Darwin's masks
 }  // namespace
 
 // Darwin POSIX signals that ikernel safely maps to Linux signals for guest delivery/masking.
@@ -96,6 +97,7 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(v
   sigemptyset(&set);
   sigaddset(&set, kDumpSignal);
   sigaddset(&set, kSuspendSignal);
+  sigaddset(&set, kExecSignal);
   for (int dsig : kDeliverableDarwinSigs) {
     int lsig = proc::darwin_signal_to_linux(dsig);
     if (lsig > 0) sigaddset(&set, lsig);
@@ -117,6 +119,7 @@ static void dump_signal_mask(int how) {
   sigemptyset(&set);
   sigaddset(&set, kDumpSignal);
   sigaddset(&set, kSuspendSignal);
+  sigaddset(&set, kExecSignal);
   pthread_sigmask(how, &set, nullptr);
 }
 extern char g_exe_path[1024];
@@ -157,12 +160,14 @@ uint64_t take_retired() {
 // The threads that can run guest code, for thread_suspend_port to find by their ports.
 constexpr int kMaxLive = 1024;
 std::atomic<ThreadHost*> g_live[kMaxLive];
+std::atomic<int> g_unregistered{0};
 
 void live_add(ThreadHost* th) {
   for (auto& slot : g_live) {
     ThreadHost* none = nullptr;
     if (slot.compare_exchange_strong(none, th)) return;
   }
+  g_unregistered.fetch_add(1);
   logf("ikernel: more than %d threads: thread_suspend will not find thread %d", kMaxLive, th->host_tid);
 }
 
@@ -171,6 +176,7 @@ void live_remove(ThreadHost* th) {
     ThreadHost* was = th;
     if (slot.compare_exchange_strong(was, nullptr)) return;
   }
+  g_unregistered.fetch_sub(1);
 }
 
 }  // namespace
@@ -249,7 +255,10 @@ void park(ThreadHost* th, ucontext_t* uc) {
     th->stopped_uc = uc;
     __atomic_store_n(&th->stopped, 1, __ATOMIC_SEQ_CST);
     futex(&th->stopped, FUTEX_WAKE_PRIVATE, INT32_MAX);
-    for (int32_t c; (c = load(&th->suspend_count)) > 0;) futex(&th->suspend_count, FUTEX_WAIT_PRIVATE, c);
+    for (int32_t c; (c = load(&th->suspend_count)) > 0;) {
+      if (exec_stop_requested()) threads::exit_for_exec();
+      futex(&th->suspend_count, FUTEX_WAIT_PRIVATE, c);
+    }
     __atomic_store_n(&th->stopped, 0, __ATOMIC_SEQ_CST);
     // A suspend between the count reaching 0 and `stopped` clearing saw the thread stopped:
     // it stays so.
@@ -603,6 +612,7 @@ inline void call_enter(ThreadHost* th, ucontext_t* uc) {
 }
 
 inline void call_leave(ThreadHost* th, ucontext_t* uc) {
+  if (__builtin_expect(load(&th->exec_stop), 0)) threads::exit_for_exec();
   int32_t was = __atomic_exchange_n(&th->call_state, 0, __ATOMIC_SEQ_CST);
   if (__builtin_expect(was == 2 || load(&th->suspend_count) > 0, 0)) park(th, uc);
   th->in_call = nullptr;
@@ -1029,7 +1039,8 @@ bool exception_send(ThreadHost* th, ucontext_t* uc, int type, const int64_t* cod
   __atomic_store_n(&th->exc_wait, 1, __ATOMIC_SEQ_CST);
   uint64_t r;
   do r = ipc::mach_msg(c, m);
-  while (r == 0x10004005 /*MACH_RCV_INTERRUPTED*/ && ((m.options = 2), true));
+  while (r == 0x10004005 /*MACH_RCV_INTERRUPTED*/ && !exec_stop_requested() && ((m.options = 2), true));
+  if (exec_stop_requested()) threads::exit_for_exec();
   __atomic_store_n(&th->exc_wait, 0, __ATOMIC_SEQ_CST);
   ipc::port_mod_refs(reply, 1, -1);
   ipc::port_deallocate(port);
@@ -1224,8 +1235,38 @@ int thread_exception_get(uint32_t port, int type, uint32_t* name, uint32_t* beha
   return 0;
 }
 
+bool exec_stop_requested() {
+  return g_tls_th && load(&g_tls_th->exec_stop);
+}
+
+// The table is also the acknowledgement: a thread leaves it only when it
+// cannot return to guest code or access the old mappings again.
+bool stop_exec_peers() {
+  if (g_unregistered.load()) return false;
+  const int pid = getpid();
+  for (int pass = 0;; ++pass) {
+    bool waiting = false;
+    {
+      RetiredHold h;
+      for (auto& slot : g_live) {
+        ThreadHost* th = slot.load(std::memory_order_acquire);
+        if (!th || th == g_tls_th) continue;
+        waiting = true;
+        __atomic_store_n(&th->exec_stop, 1, __ATOMIC_RELEASE);
+        // Interrupt host waits without SA_RESTART. A signal can land
+        // between a waiter's last check and the wait, so retry until retired.
+        syscall(SYS_tgkill, pid, th->host_tid, kExecSignal);
+        if (pass == 1000) logf("ikernel: exec waiting for tid %d", th->host_tid);
+      }
+    }
+    if (!waiting) return true;
+    struct timespec delay{0, pass < 8 ? 50000 : 1000000};
+    nanosleep(&delay, nullptr);
+  }
+}
+
 void thread_retire() {
-  ThreadHost* th = current_thread();
+  ThreadHost* th = g_tls_th;
   if (!th) return;
   // Its exception handlers go with it (the block is the next new thread's).
   for (auto& x : th->exc) {
@@ -1234,8 +1275,12 @@ void thread_retire() {
   }
   th->exc_wait = 0;
   dump_signal_mask(SIG_BLOCK);
-  live_remove(th);
+  if (load(&th->exec_stop) && th->thread_port && ipc::kobject_of(th->thread_port) == mig::Kobj::kThread) {
+    ipc::kobject_destroy(th->thread_port);
+    ipc::port_deallocate(th->thread_port);
+  }
   RetiredHold h;
+  live_remove(th);
   if (g_nretired == kMaxRetired) {
     // Full: give back the ones whose threads are gone.
     for (int i = 0; i < g_nretired;) {
@@ -1259,7 +1304,12 @@ void threads_retired_reset() {
     if (slot.load() != g_tls_th) slot.store(nullptr);
   // The child's one thread is a new thread: it has none of the handlers of the thread that
   // forked (whose rights are the parent's to let go).
-  if (g_tls_th) memset(g_tls_th->exc, 0, sizeof g_tls_th->exc);
+  g_unregistered.store(0);
+  if (g_tls_th) {
+    g_tls_th->exec_stop = 0;
+    if (!live_has(g_tls_th)) live_add(g_tls_th);
+    memset(g_tls_th->exc, 0, sizeof g_tls_th->exc);
+  }
 }
 
 bool thread_registered(const ThreadHost* th) { return live_has(th); }
@@ -1327,6 +1377,7 @@ ThreadHost* thread_prepare() {
   th->thread_port_key = 0;
   memset(th->name, 0, sizeof th->name);
   th->no_signals = 0;
+  th->exec_stop = 0;
   g_tls_th = th;
   live_add(th);
   stack_t ss{};
@@ -1893,6 +1944,12 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
 }
 
 extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+  if (sig == kExecSignal) {
+    // Only user code is safe to abandon here. Kernel code may own locks
+    // or waiter records and must unwind to its next cancellation point.
+    if (vm::in_guest(static_cast<ucontext_t*>(ctx)->uc_mcontext.pc) && exec_stop_requested()) threads::exit_for_exec();
+    return;
+  }
   // The interrupted code's errno, which what runs here (on_remote_fault's open and mmap, say)
   // would otherwise change under it.
   struct KeepErrno {
@@ -2087,7 +2144,9 @@ void install_signal_handlers() {
   sigemptyset(&sa.sa_mask);
   for (int s : {SIGSYS, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE})
     if (sigaction(s, &sa, nullptr) != 0) fatal("sigaction %d", s);
-  sa.sa_flags |= SA_RESTART;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  if (sigaction(kExecSignal, &sa, nullptr) != 0) fatal("sigaction %d", kExecSignal);
+  sa.sa_flags |= SA_NODEFER | SA_RESTART;
   if (sigaction(kDumpSignal, &sa, nullptr) != 0) fatal("sigaction %d", kDumpSignal);
   if (sigaction(kSuspendSignal, &sa, nullptr) != 0) fatal("sigaction %d", kSuspendSignal);
   dump_signal_mask(SIG_BLOCK);
@@ -2265,6 +2324,10 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
       pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
       return d::EINTR_;
     }
+    if (exec_stop_requested()) {
+      pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
+      return d::EINTR_;
+    }
     ::sigsuspend(&lmask);
   }
 }
@@ -2302,7 +2365,7 @@ int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr) {
     // of a process that ends stays here.
     bool interrupted() const {
       proc::stay_if_ending();
-      return false;
+      return exec_stop_requested();
     }
     // A SIGCHLD taken here never reaches ikernel's handler, which is what asks for the children
     // of a process that does not wait for them to be collected.
@@ -2400,7 +2463,7 @@ int guest_pselect_wait(ThreadHost* th, uint32_t dmask, struct pollfd* fds, nfds_
       wait = &left;
     }
     int r = ::ppoll(fds, nfds, wait, &lmask);
-    if (r >= 0 || errno != EINTR) {
+    if (r >= 0 || errno != EINTR || exec_stop_requested()) {
       int e = errno;
       pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
       if (r < 0) *err = d::err(e);
@@ -2572,6 +2635,13 @@ void guest_signals_on_exec(ThreadHost* th) {
   __atomic_store_n(&g_need_reap_children, 0, __ATOMIC_RELAXED);
   memset(g_pending_sender_pid, 0, sizeof g_pending_sender_pid);
   if (th) {
+    // Fork inherits no rights to the parent's thread handlers. Exec keeps
+    // the task and must release the calling thread's own old rights.
+    for (auto& x : th->exc) {
+      ipc::right_drop(x.port);
+      x = {};
+    }
+    th->exc_wait = 0;
     th->pending_sigs = 0;
     th->has_sigsuspend_restore = 0;
     th->can_restart = 0;

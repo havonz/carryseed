@@ -15,6 +15,13 @@ everything lives in the repository. How this runs on the Mac (the VM, the GPU, t
 - **Each iOS process is a Linux process**, created by `fork`. The kernel state shared across
   processes (ports, messages, the process table, IOSurfaces, memory entries) lives in a
   single shared memory arena.
+- **Replacing a process image.** `execve` and `POSIX_SPAWN_SETEXEC` stop new guest
+  thread creation and wait for all guest threads except the caller to retire. A
+  private host signal interrupts waiting threads. A thread in a kernel operation
+  finishes its cleanup before exiting. Host event watchers survive exec and
+  drop their old registrations. A forked child starts without those watchers.
+  The guest regression in `tests/guest/exec_threads.c` exercises both replacement
+  paths, including an exec from a worker and an unsuccessful exec.
 - **Mach fileports** keep the original open file description, including its access
   mode and offset. Regular files stay queued as `SCM_RIGHTS` until the last send
   right goes away. Each `fileport_makefd` peeks a new descriptor. Discarding the

@@ -246,7 +246,7 @@ void wl_hash_insert(uint64_t id, int kq) {
   wl_hash_rebuild();
 }
 
-int g_epoll = -1;
+std::atomic<int> g_epoll{-1};
 pthread_t g_epoll_thread;
 constexpr int kSockBits = 1024;
 uint64_t g_sock_connecting[kSockBits / 64];
@@ -739,7 +739,7 @@ pthread_t g_signal_thread;
 // share it). Its descriptor stays above the guest's.
 constexpr uint32_t NOTE_DELETE = 0x1, NOTE_WRITE = 0x2, NOTE_EXTEND = 0x4, NOTE_ATTRIB = 0x8,
                    NOTE_LINK = 0x10, NOTE_RENAME = 0x20;
-int g_inotify = -1;
+std::atomic<int> g_inotify{-1};
 pthread_t g_vnode_thread;
 
 // The notes inotify's `mask` means for VNODE knote i, as XNU reports them (tests/abi/vnodenote):
@@ -1623,7 +1623,7 @@ int apply_workloop(int kq, const Kev& c) {
     auto mine = [&] { return g_knotes[i].used && g_knotes[i].wait_token == token; };
     if (mine() && !g_knotes[i].wl_woken) {
       ++g_wl_waiters[i];
-      while (mine() && !g_knotes[i].wl_woken) {
+      while (mine() && !g_knotes[i].wl_woken && !exec_stop_requested()) {
         uint32_t seq = g_wl_seq[i].load(std::memory_order_acquire);
         temp_unlock();
         futex_call(&g_wl_seq[i], FUTEX_WAIT_PRIVATE, static_cast<int>(seq));
@@ -1865,12 +1865,7 @@ int fd_closed(int fd) {
   return 0;
 }
 
-void reset_after_fork() {
-  new (&g_lock) Lock();
-  // The parent's inotify is the parent's: this process makes its own when it watches a file.
-  if (g_inotify >= 0) close(g_inotify);
-  g_inotify = -1;
-  g_kev_wakes = nullptr;
+static void clear_queues() {
   g_busy_waiters = 0;
   memset(g_sock_connecting, 0, sizeof g_sock_connecting);
   // Spawn file actions can replace inherited descriptors without fd_closed.
@@ -1915,10 +1910,30 @@ void reset_after_fork() {
     g_kq_end = 0;
   }
   g_workq_kq = -1;
+  g_wl_watch_armed = false;
+}
+
+void reset_after_fork() {
+  new (&g_lock) Lock();
+  g_kev_wakes = nullptr;
+  if (g_inotify >= 0) close(g_inotify);
+  g_inotify = -1;
   if (g_epoll >= 0) close(g_epoll);
   g_epoll = -1;
   g_threads_started = false;
-  g_wl_watch_armed = false;
+  clear_queues();
+}
+
+bool backend_fd(int fd) { return fd >= 0 && (fd == g_epoll || fd == g_inotify); }
+
+void reset_after_exec() {
+  // Unlike a fork, exec keeps the host watchers. Drop old IPC, epoll and
+  // vnode registrations under their live lock before reusing any slots.
+  KevHold h;
+  for (int i = 0; i < g_knote_end; ++i)
+    if (g_knotes[i].used) drop(i);
+  clear_queues();
+  kick_timers();
 }
 
 bool watch_network(int fd) {
@@ -2107,6 +2122,7 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
     }
     futex_call(&g_kqs[kq].seq, FUTEX_WAIT_PRIVATE, static_cast<int>(seq), tp);
     g_kqs[kq].waiters.fetch_sub(1, std::memory_order_relaxed);
+    if (exec_stop_requested()) return trap::Sys::fail(d::EINTR_);
   }
 }
 

@@ -145,6 +145,9 @@ iPhone 14 and choose iOS 27.2.1 or iOS 26.6.2 under **Firmware**. Both can run a
 time. **Show experimental systems** adds older releases for development. Check their
 [boot status](docs/vm.md#multiple-ios-versions) before downloading.
 
+When reusing an official runtime, set `CARRYSEED_IKERNEL=local` to use the multithreaded
+`execve` fix on all devices. The app is built in `build/mac-panel-local/`.
+
 The upstream downloads below need an Apple Silicon Mac with macOS 27 or later (16 GB of memory recommended) and about 40 GB
 of free disk. **No need to turn off SIP** (System Integrity Protection), no kernel extensions and no
 administrator password: Carryseed is an ordinary app, running iOS in a virtual machine through

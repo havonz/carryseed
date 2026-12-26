@@ -1080,8 +1080,23 @@ Sys psynch_rw_lock(int kind, const uint64_t* a) {
 
   rw_enqueue(*q, kind, &self);
   rw_table_unlock();
-  while (!self.granted.load(std::memory_order_acquire))
+  while (!self.granted.load(std::memory_order_acquire)) {
     syscall(SYS_futex, &self.granted, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+    if (exec_stop_requested()) {
+      // The queue links to a waiter on this thread's stack.
+      rw_table_lock();
+      if (!self.granted.load(std::memory_order_acquire)) {
+        RwWaiter** pos = &q->first[kind];
+        while (*pos && *pos != &self) pos = &(*pos)->next;
+        if (*pos) {
+          *pos = self.next;
+          --q->count[kind];
+        }
+      }
+      rw_table_unlock();
+      return Sys::fail(d::EINTR_);
+    }
+  }
   return Sys::ok(self.bits);
 }
 
@@ -1160,6 +1175,7 @@ Sys psynch_mutexwait(uint64_t m) {
       continue;
     }
     syscall(SYS_futex, &g->grants, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+    if (exec_stop_requested()) return Sys::fail(d::EINTR_);
   }
 }
 

@@ -68,6 +68,7 @@ struct ThreadHost {
   // __disable_threadsignal (pthread_exit): no signal is delivered to this thread any more,
   // whatever the mask it reports.
   uint8_t no_signals;
+  int32_t exec_stop;  // a peer is replacing this process's image
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tid) == 40);
@@ -115,6 +116,9 @@ bool thread_list_info(int host_pid, const char* program, uint64_t key, bool by_i
 // The calling thread is about to end (pthread_exit follows): its block may be reused once
 // it is gone.
 void thread_retire();
+// Re-enter blocking waits only while this thread still belongs to the current image.
+bool exec_stop_requested();
+bool stop_exec_peers();
 void threads_retired_reset();  // in a forked child
 ThreadHost* current_thread();  // valid inside the signal handler
 

@@ -441,7 +441,7 @@ int task_of_pid(int32_t pid) {
 static void close_on_exec() {
   for (int fd = 0; fd < 900; ++fd) {
     int flags = fcntl(fd, F_GETFD);
-    if (flags < 0 || !(flags & FD_CLOEXEC)) continue;
+    if (flags < 0 || !(flags & FD_CLOEXEC) || kevent::backend_fd(fd)) continue;
     trap::net_fd_closed(fd);
     close(fd);
   }
@@ -813,6 +813,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   trap::reset_aio(false);
   trap::reset_map_with_linking();
   guest_signals_on_exec(th);
+  threads::finish_exec();
 
   uint64_t lo, hi;
   uint64_t sp = loader::build_stack(exe, path_buf, argc, argv, envp, &lo, &hi, th->thread_port);
@@ -1153,6 +1154,21 @@ bool poll_children() {
   return running;
 }
 
+// Both execve and POSIX_SPAWN_SETEXEC replace the current address space.
+static bool begin_exec(char** argv, char** envp) {
+  stay_if_ending();
+  if (!threads::kill_others()) {
+    for (char** v : {argv, envp}) {
+      for (char** s = v; *s; ++s) free(*s);
+      free(v);
+    }
+    return false;
+  }
+  kevent::reset_after_exec();
+  trap::reset_sync_after_fork();
+  return true;
+}
+
 // posix_spawn(pid_t* pid, const char* path, struct _posix_spawn_args_desc* adesc,
 //             char** argv, char** envp)
 trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
@@ -1295,6 +1311,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   int slot;   // the child's task
   int pslot;  // its process table slot
   if (setexec) {
+    if (!begin_exec(argv, envp)) return trap::Sys::fail(d::EAGAIN_);
     pid = self().pid;
     slot = self().task;
     pslot = g_self;
@@ -1470,8 +1487,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         if (is_kernel_fd(nfd)) continue;
         if (nfd >= 0 && nfd < 1024) keep[nfd] = true;
       } else if (fd >= 0 && fd < 1024 && type != 1) keep[fd] = true;
-      // POSIX_SPAWN_SETEXEC keeps this process's kevent state (no reset_after_fork): the
-      // descriptor an action closes or replaces is no longer the socket it held back.
       if (type == 1) {
         if (setexec) kevent::socket_gone(fd);
         trap::net_fd_closed(fd);
@@ -1517,7 +1532,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   }
   if (flags & 0x4000) {  // CLOEXEC_DEFAULT: descriptors no action named are closed
     for (int fd = 0; fd < 1024; ++fd)
-      if (!keep[fd] && fd != kLogFd) {
+      if (!keep[fd] && fd != kLogFd && !kevent::backend_fd(fd)) {
         if (setexec) kevent::socket_gone(fd);
         trap::net_fd_closed(fd);
         close(fd);
@@ -1624,16 +1639,11 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   const char* added[20];
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[2], added, nadded);
-  // Other threads of the old image end with it (exec keeps only the calling thread).
-  stay_if_ending();
-  threads::kill_others();
-  threads::reset_after_fork();
-  kevent::reset_after_fork();
+  if (!begin_exec(argv, envp)) return trap::Sys::fail(d::EAGAIN_);
   gpu::reset_after_fork();
   iosurface::reset_after_fork();
   mapeof::reset_after_fork();
   iokit::reset_after_fork();
-  trap::reset_sync_after_fork();
   note_exec();
   trap::necp_reset(trap::NecpReset::Exec);
   exec_image(path_copy, argv, envp);
@@ -2006,7 +2016,7 @@ trap::Sys wait4(trap::Ctx& c, const uint64_t* a) {
     pid_t r;
     do {
       r = waitpid(hpid, &st, options);
-      if (r < 0 && errno == EINTR && guest_signal_has_pending(c.th))
+      if (r < 0 && errno == EINTR && (exec_stop_requested() || guest_signal_has_pending(c.th)))
         return trap::Sys::fail(d::EINTR_);
     } while (r < 0 && errno == EINTR);
     if (r < 0) return trap::Sys::fail(d::err(errno));
@@ -2148,7 +2158,7 @@ bool image_of(int32_t pid, char* path, size_t cap, ExecImage* out) {
 bool is_image_fd(int fd) { return fd >= 0 && fd == g_image_fd; }
 
 bool is_kernel_fd(int fd) {
-  return fd == kLogFd || fileport::is_endpoint(fd) || is_image_fd(fd);
+  return fd == kLogFd || fileport::is_endpoint(fd) || is_image_fd(fd) || kevent::backend_fd(fd);
 }
 
 int32_t ppid_of(int32_t pid) {

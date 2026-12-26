@@ -4,6 +4,8 @@
 
 #include <linux/futex.h>
 #include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -34,6 +36,12 @@ long futex(void* addr, int op, int val, const struct timespec* ts = nullptr) {
   return futex_call(addr, op, val, ts);
 }
 
+// Guest pthreads and workqueue workers share this gate. Host-only helpers
+// never enter the guest and must remain outside the exec barrier.
+std::atomic<int> g_starting{0};
+bool g_executing = false;  // protected by g_wq_lock
+thread_local sigjmp_buf g_thread_exit;
+
 struct Worker;
 struct Start {
   GuestRegs regs;
@@ -50,6 +58,13 @@ void* host_thread_main(void* arg) {
   Start s = *static_cast<Start*>(arg);
   delete static_cast<Start*>(arg);
   ThreadHost* th = thread_prepare();
+  // Guest stacks disappear at exec. Return through the original host stack
+  // so libpthread can release a detached thread and its TLS normally.
+  if (sigsetjmp(g_thread_exit, 1)) {
+    thread_retire();
+    return nullptr;
+  }
+  g_starting.fetch_sub(1, std::memory_order_release);
   prctl(PR_SET_NAME, "", 0, 0, 0);  // a guest thread has no name until it gives itself one
   guest_signals_set_mask(th, s.sigmask);
   th->thread_port = s.port;
@@ -79,9 +94,10 @@ void* host_thread_main(void* arg) {
     if (hold) __atomic_store_n(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
     __atomic_store_n(s.ready, 1, __ATOMIC_SEQ_CST);
     futex(s.ready, FUTEX_WAKE_PRIVATE, 1);  // (the creator's: not touched again)
-    for (int32_t c; hold && (c = __atomic_load_n(&th->suspend_count, __ATOMIC_SEQ_CST)) > 0;)
+    for (int32_t c; hold && (c = __atomic_load_n(&th->suspend_count, __ATOMIC_SEQ_CST)) > 0 && !exec_stop_requested();)
       futex(&th->suspend_count, FUTEX_WAIT_PRIVATE, c);
   }
+  if (exec_stop_requested()) exit_for_exec();
   idroid_enter_guest_regs(&s.regs.x[0]);
 }
 
@@ -231,8 +247,30 @@ Worker* new_worker() {
   return w;
 }
 
+// Called with g_wq_lock held, so exec cannot close the gate between
+// the check and reserving a place for the new thread.
+bool start_thread(Start* s) {
+  if (g_executing) {
+    delete s;
+    return false;
+  }
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&attr, 64 * 1024);
+  pthread_t t;
+  g_starting.fetch_add(1, std::memory_order_relaxed);
+  int err = create_host_thread(&t, &attr, host_thread_main, s, false);
+  pthread_attr_destroy(&attr);
+  if (!err) return true;
+  g_starting.fetch_sub(1, std::memory_order_release);
+  delete s;
+  return false;
+}
+
 // Called with g_wq_lock held: hands the request to an idle worker or starts one.
 void start_worker(const Request& rq) {
+  if (g_executing) return;
   bool constrained = is_constrained(rq);
   if (constrained && g_constrained >= kMaxConstrained) {
     if (g_npending < kMaxPending) g_pending[g_npending++] = rq;
@@ -263,13 +301,16 @@ void start_worker(const Request& rq) {
   s->worker = w;
   w->constrained = constrained;
   w->req = rq;
-  pthread_attr_t attr;
-  pthread_attr_init(&attr);
-  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-  pthread_attr_setstacksize(&attr, 64 * 1024);
-  pthread_t t;
-  if (create_host_thread(&t, &attr, host_thread_main, s, false) != 0) logf("ikernel: workqueue: thread failed");
-  pthread_attr_destroy(&attr);
+  if (!start_thread(s)) {
+    if (constrained) --g_constrained;
+    --g_nworkers;
+    ipc::kobject_destroy(w->port);
+    ipc::port_deallocate(w->port);
+    vm::deallocate(w->stack_base, kWqStackSize + vm::kPage + kPthreadTOffset + g_reg.pthread_size);
+    delete w;
+    logf("ikernel: workqueue: thread failed");
+    return;
+  }
   ILOG(kTrap, "  workq: new worker port %#x flags %#x", w->port, rq.upcall_flags);
 }
 
@@ -303,7 +344,10 @@ void park_until_request(Worker* w) {
     w->next_idle = g_idle;
     g_idle = w;
   }
-  while (w->wake.load(std::memory_order_acquire) == 0) futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
+  while (w->wake.load(std::memory_order_acquire) == 0) {
+    if (exec_stop_requested()) exit_for_exec();
+    futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
+  }
 }
 
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r) {
@@ -373,8 +417,7 @@ void workloop_request(uint64_t id, int32_t qos) {
   start_worker(rq);
 }
 
-void reset_after_fork() {
-  new (&g_wq_lock) Lock();
+static void forget_workers() {
   g_idle = nullptr;
   g_nworkers = 0;
   g_constrained = 0;
@@ -382,11 +425,52 @@ void reset_after_fork() {
   g_kevent_requested[0].store(false);
   g_kevent_requested[1].store(false);
   g_manager_busy.store(false);  // The parent's event manager cannot collect for the child.
+}
+
+void reset_after_fork() {
+  new (&g_wq_lock) Lock();
+  g_executing = false;
+  g_starting.store(0);
+  forget_workers();
   threads_retired_reset();
 }
 
-void kill_others() {
-  ILOG(kMissing, "execve: other threads of the old image are not stopped");
+bool kill_others() {
+  {
+    Hold h(g_wq_lock);
+    if (g_executing) return false;
+    g_executing = true;
+  }
+  // A successful pthread_create may not have reached thread_prepare yet.
+  // Never wait while holding the workqueue lock needed by a departing worker.
+  while (g_starting.load(std::memory_order_acquire)) sched_yield();
+  if (!stop_exec_peers()) {
+    Hold h(g_wq_lock);
+    g_executing = false;
+    return false;
+  }
+  Hold h(g_wq_lock);
+  for (int i = 0; i < g_nworkers; ++i) delete g_workers[i];
+  forget_workers();
+  g_reg = {};
+  return true;
+}
+
+void finish_exec() {
+  Hold h(g_wq_lock);
+  g_executing = false;
+}
+
+[[noreturn]] void exit_for_exec() {
+  if (gettid() != getpid()) siglongjmp(g_thread_exit, 1);
+  // A worker can exec while the Linux leader is still in the old program.
+  // As in bsdthread_terminate, keep the leader out of zombie state in /proc.
+  sigset_t all;
+  sigfillset(&all);
+  pthread_sigmask(SIG_BLOCK, &all, nullptr);
+  prctl(PR_SET_NAME, kHostThreadName, 0, 0, 0);
+  thread_retire();
+  for (;;) pause();
 }
 
 void kevent_request(bool manager) {
@@ -400,21 +484,19 @@ void kevent_request(bool manager) {
                                : (0x00040000 | 0x00004000 | 4 | kFlagKevent)});
 }
 
-void spawn(const GuestRegs& r, uint32_t port, bool suspended) {
+static bool spawn(const GuestRegs& r, uint32_t port, bool suspended) {
   auto* s = new Start{r, port};
   // Only a suspended start is waited for: the caller's thread_resume has to find the thread.
   int32_t ready = 0;
   if (suspended) s->ready = &ready;
   if (ThreadHost* cur = current_thread()) s->sigmask = cur->guest_sigmask;
-  pthread_attr_t attr;
-  pthread_attr_init(&attr);
-  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-  pthread_attr_setstacksize(&attr, 64 * 1024);
-  pthread_t t;
-  const int err = create_host_thread(&t, &attr, host_thread_main, s, false);
-  pthread_attr_destroy(&attr);
-  while (suspended && err == 0 && __atomic_load_n(&ready, __ATOMIC_SEQ_CST) == 0)
+  {
+    Hold h(g_wq_lock);
+    if (!start_thread(s)) return false;
+  }
+  while (suspended && __atomic_load_n(&ready, __ATOMIC_SEQ_CST) == 0)
     futex(&ready, FUTEX_WAIT_PRIVATE, 0);
+  return true;
 }
 
 // bsdthread_create(func, func_arg, stack, pthread, flags)
@@ -438,7 +520,11 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   // The port is in the new thread's TSD before the call returns: pthread_join reads it
   // to tell a running thread from an exited one.
   *reinterpret_cast<uint32_t*>(r.x18 + g_reg.mach_thread_self_offset) = port;
-  spawn(r, port, suspended);
+  if (!spawn(r, port, suspended)) {
+    ipc::kobject_destroy(port);
+    ipc::port_deallocate(port);
+    return trap::Sys::fail(darwin::EAGAIN_);
+  }
   ILOG(kTrap, "  bsdthread_create: port %#x pthread %#llx sig %#llx flags %#x", port,
        (unsigned long long)a[3], (unsigned long long)*reinterpret_cast<uint64_t*>(a[3]), flags);
   return trap::Sys::ok(a[3]);
@@ -453,11 +539,13 @@ trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a) {
   if (a[2]) {
     ipc::kobject_destroy(static_cast<uint32_t>(a[2]));
     ipc::port_deallocate(static_cast<uint32_t>(a[2]));
+    if (c.th->thread_port == a[2]) c.th->thread_port = 0;
   }
   if (gettid() == getpid()) {
     // The main thread (dispatch_main): a host leader that exits turns the process into
     // a zombie in /proc while its threads run on. Park it instead.
-    while (true) pause();
+    while (!exec_stop_requested()) pause();
+    exit_for_exec();
   }
   thread_retire();
   pthread_exit(nullptr);

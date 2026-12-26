@@ -1350,6 +1350,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
             break;
           } else {
             shm::wait(w, 0, -1);
+            if (exec_stop_requested()) { *out = Sys::fail(d::EINTR_); break; }
           }
         }
       }

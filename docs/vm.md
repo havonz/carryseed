@@ -47,7 +47,8 @@ the installation tools in a copy of its Linux image. By default the original `ik
 runs iOS 18, 26 and 27. Its Darwin release remains 27.2.0. iOS 16 and 17 use a second,
 locally compiled `ikernel` for their older loader ABI.
 
-To use this checkout's `ikernel` on **all** devices, build the local variant in its own output directory.
+To use this checkout's `ikernel` on **all** devices, including the multithreaded
+`execve` fix on iOS 27, build the local variant in its own output directory.
 
 ```sh
 CARRYSEED_IKERNEL=local CARRYSEED_RUNTIME="$PWD/work/runtime/Carryseed.app" tools/mac-panel/build.sh

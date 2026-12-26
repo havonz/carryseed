@@ -1125,6 +1125,7 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
         }
         if (name < kLocalEventBase && (wait_ns < 0 || wait_ns > kWatcherCheckNs)) wait_ns = kWatcherCheckNs;
         shm::wait(&slot->gen, g0, wait_ns);
+        if (exec_stop_requested()) return static_cast<uint32_t>(kIOReturnTimeout);
       }
       return 0;
     }

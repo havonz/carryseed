@@ -24,20 +24,17 @@ struct Registration {
 };
 extern Registration g_reg;
 
-// Starts a host thread that enters guest code with these registers.
-// `suspended`: the thread waits for thread_resume before it runs guest code
-// (PTHREAD_START_SUSPENDED), and is there for thread_resume to find when this returns.
-void spawn(const GuestRegs& r, uint32_t thread_port, bool suspended = false);
-
 trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a);
 trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a);
 trap::Sys workq_kernreturn(trap::Ctx& c, const uint64_t* a);
 
-// In a new process (fork) or after exec: forget the workqueue and workers of
-// the old image (their host threads are gone).
+// A forked child inherits only the calling host thread.
 void reset_after_fork();
-// exec: other guest threads of the process end.
-void kill_others();
+// Serialize exec and close the guest-thread creation gate until the next image
+// has its own initial thread. False leaves the old image intact.
+bool kill_others();
+[[noreturn]] void exit_for_exec();
+void finish_exec();
 
 // The workqueue kqueue has deliverable events: make sure a worker will collect them.
 void kevent_request(bool manager);

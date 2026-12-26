@@ -5,8 +5,8 @@
 # this machine, arm64 Linux (scripts/run.sh), one ikernel per test, and the host-side tests.
 # Needs scripts/build.sh and scripts/build-guest.sh to have run.
 #   scripts/test-guest.sh [test...]
-cd "$(dirname "$0")/.."
-TESTS="${*:-foundation installtxn spawn spawncred setid dyldinfo cloexec ttyname machexc fork xpcreply xpcburst manyports portsets surfacetiles bigdir volattr pwritev setattrlist clone mementry mainpanel panelpower workloops workloop_sync bootfixes fileport killed exitquiet mincore sigwait persona settid isa portchurn devid workgroup remapshare vmcopy sendonce machnotify rwlock condtarget semshare surfaceport network kqclear sigsource hidmotion timebase itimer torch quickactions csreplace once loopdgram applegf}"
+cd "$(dirname "$0")/.." || exit 1
+TESTS="${*:-foundation installtxn spawn spawncred setid dyldinfo cloexec exec_threads ttyname machexc fork xpcreply xpcburst manyports portsets surfacetiles bigdir volattr pwritev setattrlist clone mementry mainpanel panelpower workloops workloop_sync bootfixes fileport killed exitquiet mincore sigwait persona settid isa portchurn devid workgroup remapshare vmcopy sendonce machnotify rwlock condtarget semshare surfaceport network kqclear sigsource hidmotion timebase itimer torch quickactions csreplace once loopdgram applegf}"
 failed=0
 for t in $TESTS; do
   out=$(scripts/run.sh /usr/local/bin/$t 2>&1 || true)

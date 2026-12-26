@@ -127,6 +127,9 @@ Hypervisor 框架 API 启动的 Linux 虚拟机里。所以它是签名、公证
 再从 **Firmware** 选择 iOS 27.2.1 或 26.6.2。每台设备有独立的系统版本和数据盘，两种系统可以同时运行。
 之前单独安装的 iOS 26 设备也会出现在列表中。
 
+复用官方运行时构建时，设置 `CARRYSEED_IKERNEL=local` 可以让所有设备使用本仓库的内核，
+包括多线程进程调用 `execve` 时的修复。应用输出到 `build/mac-panel-local/Carryseed.app`。
+
 勾选 **Show experimental systems** 可测试 iOS 18、17、16 和 15。这些版本还不能正常进入桌面，
 下载前请先查看[测试进度](docs/vm.md#multiple-ios-versions)。macOS 26 上暂不支持 Apple TV 的 OTA 安装。
 

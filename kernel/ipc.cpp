@@ -1558,6 +1558,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
     }
     shm::wait(&waitp_ptr->seq, seq, left);
     waitp_ptr->waiters.fetch_sub(1, std::memory_order_relaxed);
+    if (exec_stop_requested()) return MACH_RCV_INTERRUPTED;
   }
 }
 
@@ -2363,6 +2364,7 @@ uint64_t eventlink_wait(uint32_t name, uint64_t* count, bool signal, int64_t tim
         if (claimed) p->el_waiting = false;
         return kr;
       };
+      if (waited && exec_stop_requested()) return done(14);  // KERN_ABORTED
       if (!p->el_peer) return done(37);  // the eventlink ended
       if (!waited) {
         if (p->el_assoc == kEventlinkNoThread) return 4;  // KERN_INVALID_ARGUMENT
