@@ -25,6 +25,13 @@ if ! MODEL="$(python3 -I /opt/idroid/docker/devices.py shell "$DEVICE")"; then
 fi
 eval "$MODEL"
 
+# Source builds already have the older loader ABI. A release-based VM
+# keeps its original ikernel for systems which do not need that ABI.
+IKERNEL=/usr/local/bin/ikernel
+if [ "${MODEL_LEGACY_LOADER:-false}" = true ] && [ -x /opt/idroid/legacy/ikernel ]; then
+  IKERNEL=/opt/idroid/legacy/ikernel
+fi
+
 WATCH=false
 VISION=false
 TV=false
@@ -88,16 +95,16 @@ if [ "$FIRST_RUN" = true ]; then
   if [ -n "${IDROID_FIRMWARE_DISK:-}" ]; then
     echo "[idroid] installing from the firmware file chosen for this device"
     setup_stage prepare
-    fwprep install -local-ipsw -local-size "$IDROID_FIRMWARE_SIZE" -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" < "$IDROID_FIRMWARE_DISK"
+    fwprep install -local-ipsw -local-size "$IDROID_FIRMWARE_SIZE" -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel "$IKERNEL" -device "$DEVICE" < "$IDROID_FIRMWARE_DISK"
   elif [ -n "$LOCAL_IPSW" ]; then
     echo "[idroid] installing from local IPSW: $LOCAL_IPSW"
     setup_stage prepare
-    fwprep install -local-ipsw -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}" < "$LOCAL_IPSW"
+    fwprep install -local-ipsw -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel "$IKERNEL" -device "$DEVICE" "${KEEP_FLAG[@]}" < "$LOCAL_IPSW"
   else
     python3 /opt/idroid/docker/fetch-firmware.py --device "$DEVICE" --out "$FW_DIR"
     echo "[idroid] preparing $DEVICE rootfs with fwprep install..."
     setup_stage prepare
-    fwprep install -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}"
+    fwprep install -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel "$IKERNEL" -device "$DEVICE" "${KEEP_FLAG[@]}"
   fi
 elif [ -n "$MODEL_EXCLAVE" ] && [ ! -d "$ROOT_DIR/private/preboot/Cryptexes/ExclaveOS/System/ExclaveKit" ]; then
   # Earlier Duo installs omitted the ExclaveOS volume containing SILManager's manifests.
@@ -203,6 +210,8 @@ fi
 # The Mac's GPU (vm/init, docs/mac-gpu.md): gpu-host runs on the Mac and the region lives in this
 # VM's RAM. Every program gets the device; there is no boot without it.
 GPU_DIR=/opt/idroid/guest/gpu
+# Older iOS Metal lacks tensor error domains imported by the iOS 27 driver.
+if [ "${MODEL_LEGACY_GPU:-false}" = true ]; then GPU_DIR="$GPU_DIR/legacy"; fi
 # Adapted from upstream tiann/iDroid 4d6d72d.
 if "$WATCH"; then GPU_DIR="$GPU_DIR/watch"; fi
 if "$VISION"; then GPU_DIR="$GPU_DIR/vision"; fi
@@ -345,7 +354,7 @@ setup_stage boot
 fstrim "$DATA" 2>/dev/null &
 
 if [ "$#" -gt 0 ]; then
-  exec ikernel "${KERNEL_ARGS[@]}" "$@"
+  exec "$IKERNEL" "${KERNEL_ARGS[@]}" "$@"
 fi
 
 # shellcheck disable=SC2086
@@ -356,4 +365,4 @@ rm -rf "$ROOT_DIR/private/var/idroid/logs" "$ROOT_DIR/private/var/idroid/safe-mo
 # (On a first start nothing has made the folder yet when the Home Screen starts.)
 mkdir -p "$ROOT_DIR/private/var/idroid"
 case ",${IDROID_PACKAGES:-}," in *,develop,*) PACKAGE_ARGS+=(--develop) ;; esac
-exec ikernel "${KERNEL_ARGS[@]}" "${BOOT_ARGS[@]}" "${PACKAGE_ARGS[@]}" ${IDROID_ARGS:-} /sbin/launchd
+exec "$IKERNEL" "${KERNEL_ARGS[@]}" "${BOOT_ARGS[@]}" "${PACKAGE_ARGS[@]}" ${IDROID_ARGS:-} /sbin/launchd

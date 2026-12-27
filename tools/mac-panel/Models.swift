@@ -32,11 +32,20 @@ struct DeviceModel: Decodable, Hashable {
     let detail: String?
     let family: Family
     let cardSymbol: String
-    let system: System
+    struct Version: Decodable, Hashable {
+        let os: System
+        let ipsw: Firmware
+        let firstStart: FirstStart
+        let experimental: String?
+    }
+    private let versions: [Version]?
+    private(set) var experimental: String?
+    private(set) var system: System
     let generation: String
     let panel: Panel
-    let download: FirstStart
-    private let ipsw, ota: Firmware?
+    private(set) var download: FirstStart
+    private var ipsw: Firmware?
+    private let ota: Firmware?
     var firmware: Firmware { (ota ?? ipsw)! }  // the table has the one or the other
     let memoryMB: Int
     let capabilities: Capabilities
@@ -45,7 +54,20 @@ struct DeviceModel: Decodable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case identifier, title = "name", name = "deviceName", detail, family, cardSymbol = "symbol", system = "os",
-             generation, panel, ipsw, ota, download = "firstStart", memoryMB, capabilities, retired
+             generation, panel, versions, experimental, ipsw, ota, download = "firstStart", memoryMB, capabilities, retired
+    }
+
+    // Expand only the firmware fields. Model selection, snapshots and copies
+    // keep using the same hardware identifier for every system it can run.
+    var releases: [DeviceModel] {
+        [self] + (versions ?? []).map { version in
+            var model = self
+            model.experimental = version.experimental
+            model.system = version.os
+            model.ipsw = version.ipsw
+            model.download = version.firstStart
+            return model
+        }
     }
 
     var symbol: String {
@@ -107,6 +129,14 @@ struct DeviceModel: Decodable, Hashable {
             throw CocoaError(.fileReadCorruptFile, userInfo: [
                 NSLocalizedDescriptionKey: "\(model.identifier): unknown generation \(model.generation)"])
         }
+        for model in table.devices {
+            let builds = model.releases.map { $0.system.build }
+            guard Set(builds).count == builds.count, !builds.contains(""),
+                  model.ota == nil || builds.count == 1 else {
+                throw CocoaError(.fileReadCorruptFile, userInfo: [
+                    NSLocalizedDescriptionKey: "Invalid firmware list for \(model.identifier)"])
+            }
+        }
         return table
     }
 
@@ -129,7 +159,11 @@ struct DeviceModel: Decodable, Hashable {
 
     /// The New Device list's: the models still offered.
     static var offered: [DeviceModel] { all.filter { $0.retired != true } }
-    static func named(_ identifier: String) -> DeviceModel? { all.first { $0.identifier == identifier } }
+    static func named(_ identifier: String, build: String? = nil) -> DeviceModel? {
+        guard let model = all.first(where: { $0.identifier == identifier }) else { return nil }
+        guard let build else { return model }
+        return model.releases.first { $0.system.build == build }
+    }
     /// The first iPhone (iPhone14,7): what a device was before devices had a model.
     static var first: DeviceModel {
         guard let model = named("iPhone14,7") ?? all.first else { fatalError("The model table is empty.") }
@@ -162,11 +196,11 @@ func checkModels(_ arguments: [String]) -> Int32 {
             table = DeviceModel.table
         }
         guard !table.devices.isEmpty else { throw CocoaError(.fileNoSuchFile) }
-        for model in table.devices {
+        for model in table.devices.flatMap(\.releases) {
             let needs = table.generations[model.generation]?.cpuFeatures ?? []
             let missing = needs.filter { !HostCPU.has($0) }
             let state = model.otaRequirement.map { "unavailable (\($0))" }
-                ?? (missing.isEmpty ? "available" : "unavailable (no \(missing.joined(separator: ", ")))")
+                ?? (missing.isEmpty ? (model.experimental == nil ? "available" : "experimental") : "unavailable (no \(missing.joined(separator: ", ")))")
             print("\(model.identifier)\t\(model.subtitle)\t\(model.panel.width)x\(model.panel.height)@\(model.panel.scale)x\t"
                   + "\(model.generation)\t\(state)")
         }

@@ -87,7 +87,7 @@ func TestModelTable(t *testing.T) {
 			t.Errorf("%s: an App cryptex comes with an OS cryptex", m.Identifier)
 		}
 		for _, name := range names {
-			if !strings.HasSuffix(name, ".dmg.aea") || strings.Contains(name, "/") {
+			if (!strings.HasSuffix(name, ".dmg.aea") && !strings.HasSuffix(name, ".dmg")) || strings.Contains(name, "/") {
 				t.Errorf("%s: member %q", m.Identifier, name)
 			}
 		}
@@ -95,8 +95,9 @@ func TestModelTable(t *testing.T) {
 		if len(slices.Compact(names)) != len(names) || m.IPSW.System.Size == 0 || int64(sum) >= m.IPSW.Size {
 			t.Errorf("%s: members %v of %d bytes in an IPSW of %d", m.Identifier, names, sum, m.IPSW.Size)
 		}
-		if slices.Contains([]string{"watch", "vision", "home"}, m.Family) != (m.IPSW.Cryptex == nil) {
-			t.Errorf("%s: only watch, vision and home have no OS cryptex", m.Identifier)
+		systemCache := slices.Contains([]string{"watch", "vision", "home"}, m.Family) || (m.Family == "phone" && strings.HasPrefix(m.OS.Version, "15."))
+		if systemCache != (m.IPSW.Cryptex == nil) {
+			t.Errorf("%s: unexpected OS cryptex layout", m.Identifier)
 		}
 		x1 := m.Generation == x1Generation
 		if x1 != (m.IPSW.Exclave != nil) || len(gen.CPUFeatures) != 0 || (x1 && m.ChipID != 0x8160) {
@@ -352,5 +353,31 @@ func TestPhoneUsesInstalledOS(t *testing.T) {
 	}
 	if bytes.Count(packages, []byte("Version: 26.6.2\n")) != 2 {
 		t.Error("dpkg does not report the installed iOS version")
+	}
+}
+
+func TestPhoneBuildSelection(t *testing.T) {
+	for _, tc := range []struct {
+		build, version, member string
+		direct                 bool
+	}{
+		{"24B156", "27.2.1", "141-10327-223.dmg.aea", true},
+		{"23G90", "26.6.2", "094-95912-090.dmg.aea", true},
+		{"22G100", "18.6.2", "043-19442-102.dmg.aea", true},
+		{"21H16", "17.7", "044-17846-018.dmg", false},
+		{"20G81", "16.6.1", "096-57494-082.dmg", false},
+	} {
+		phone := *modelsByID[phoneDevice]
+		if !phone.selectBuild(tc.build) || phone.OS.Version != tc.version || phone.IPSW.System.Name != tc.member || phone.Board != "D27AP" {
+			t.Errorf("wrong model for %s", tc.build)
+		}
+		parts := phone.firmware().members()
+		if parts[len(parts)-2].stored != tc.direct {
+			t.Errorf("wrong cryptex compression for %s", tc.build)
+		}
+	}
+	phone := *modelsByID[phoneDevice]
+	if phone.selectBuild("19G82") {
+		t.Error("accepted another model's firmware")
 	}
 }

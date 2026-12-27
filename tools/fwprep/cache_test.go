@@ -875,3 +875,27 @@ func TestX1CSSC(t *testing.T) {
 		t.Fatalf("expected RBIT, CLZ and branch back: %v", err)
 	}
 }
+
+// Synthetic entries in both encodings must resolve to the same mapped addresses.
+func TestCacheSlideLayouts(t *testing.T) {
+	const base = 0x180000000
+	for _, v := range []uint32{3, 5} {
+		b := make([]byte, 0x1020)
+		m := mapping{size: 4096, sfoff: 4096, sfsize: 32}
+		header := b[m.sfoff:]
+		le.PutUint32(header, v)
+		le.PutUint32(header[4:], 4096)
+		le.PutUint32(header[8:], 1)
+		le.PutUint64(header[16:], base)
+		le.PutUint16(header[24:], 16)
+		if v == 3 {
+			le.PutUint64(b[16:], 2<<51|0xab<<43|(base+1234))
+		} else {
+			le.PutUint64(b[16:], 2<<52|0xab<<34|1234)
+		}
+		le.PutUint64(b[32:], 1<<63|333)
+		if n, err := applyCacheSlide(b, m); err != nil || n != 2 || le.Uint64(b[16:]) != 0xab000001800004d2 || le.Uint64(b[32:]) != base+333 {
+			t.Errorf("slide v%d: n=%d err=%v", v, n, err)
+		}
+	}
+}

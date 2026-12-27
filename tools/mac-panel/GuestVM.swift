@@ -572,6 +572,7 @@ private final class GPUBoot {
             // The screen straight from gpu-host's layer into the window (main.swift's HostDisplay).
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
             env["CARRYSEED_DEVICE"] = model.identifier
+            env["CARRYSEED_BUILD"] = model.system.build
             env["CARRYSEED_UNIT"] = unit
             if let firmware {
                 env["CARRYSEED_FIRMWARE"] = firmware.path

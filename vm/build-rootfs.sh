@@ -26,13 +26,15 @@ require_helper look carryseed-look
 require_helper look CarryseedLook.dylib
 require_helper camera ISP.mediacapture camera
 require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle
+require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle-legacy
 require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle-watch
 require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle-vision
 require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle-tv
 # The Metal drivers for iOS, watchOS, visionOS and tvOS (scripts/build-gpu.sh bundle) and their projects' licenses.
 mkdir -p build/vm
 rm -rf build/vm/gpu
-mkdir -p build/vm/gpu/watch build/vm/gpu/vision build/vm/gpu/tv
+mkdir -p build/vm/gpu/legacy build/vm/gpu/watch build/vm/gpu/vision build/vm/gpu/tv
+cp -R build/gpu/bundle-legacy/reims-graphics.bundle build/vm/gpu/legacy/
 cp -R build/gpu/bundle-watch/reims-graphics.bundle build/vm/gpu/watch/
 cp -R build/gpu/bundle-vision/reims-graphics.bundle build/vm/gpu/vision/
 cp -R build/gpu/bundle-tv/reims-graphics.bundle build/vm/gpu/tv/

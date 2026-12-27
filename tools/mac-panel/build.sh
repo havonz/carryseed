@@ -3,14 +3,12 @@
 set -eu
 
 . "$(dirname -- "$0")/build-profile.sh"
-set --
-if [ "$ios" = 26 ]; then set -- -D CARRYSEED_IOS26; fi
 MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$source_dir/Info.plist")
 export MACOSX_DEPLOYMENT_TARGET
 mkdir -p "$output_dir"
 module_cache=$(mktemp -d "$source_dir/.module-cache.XXXXXXXX")
 trap 'rm -rf "$module_cache"' EXIT
-swiftc -O "$@" "$source_dir/Profile.swift" -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" -framework AVFoundation -framework WebKit -module-cache-path "$module_cache" \
+swiftc -O "$source_dir/Profile.swift" -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" -framework AVFoundation -framework WebKit -module-cache-path "$module_cache" \
     "$source_dir/DeviceChrome.swift" "$source_dir/Models.swift" "$source_dir/Devices.swift" "$source_dir/Snapshots.swift" "$source_dir/SnapshotsWindow.swift" "$source_dir/HomeWindow.swift" \
     "$source_dir/DeviceFiles.swift" "$source_dir/FilesWindow.swift" \
     "$source_dir/GuestVM.swift" "$source_dir/MapPicker.swift" "$source_dir/MotionSensors.swift" "$source_dir/SeedView.swift" \
@@ -23,27 +21,14 @@ app="$bundle/Contents"
 mkdir -p "$app/MacOS"
 cp "$output_dir/mac-panel" "$app/MacOS/mac-panel"
 # The `carryseed` command, through which agents reach the app's device control service.
-swiftc -O "$@" "$source_dir/Profile.swift" -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" -module-cache-path "$module_cache" \
+swiftc -O "$source_dir/Profile.swift" -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" -module-cache-path "$module_cache" \
     "$source_dir/cli/main.swift" "$source_dir/cli/TweakProject.swift" "$source_dir/cli/AppProject.swift" -o "$app/MacOS/carryseed"
 cp "$source_dir/Info.plist" "$app/Info.plist"
 # The model table (tools/fwprep/devices.json: fwprep embeds it and the VM's image has it too),
 # which the binary just built must be able to read (Models.swift).
 mkdir -p "$app/Resources"
 table="$repo_dir/tools/fwprep/devices.json"
-if [ "$ios" = 26 ]; then
-    plutil -replace CFBundleIdentifier -string dev.carryseed.panel.xxtouch26 "$app/Info.plist"
-    plutil -replace CFBundleName -string 'Carryseed iOS 26' "$app/Info.plist"
-    python3 - "$table" > "$app/Resources/devices.json" <<'PYTHON'
-import json, sys
-with open(sys.argv[1]) as f:
-    table = json.load(f)
-phone = next(d for d in table["devices"] if d["identifier"] == "iPhone14,7")
-phone.update(phone.pop("ios26"))
-json.dump(table, sys.stdout, indent=1)
-PYTHON
-else
-    cp "$table" "$app/Resources/devices.json"
-fi
+cp "$table" "$app/Resources/devices.json"
 # The skill for coding agents, which `carryseed skill` prints and installs.
 mkdir -p "$app/Resources/skills/carryseed"
 cp "$repo_dir/skills/carryseed/SKILL.md" "$app/Resources/skills/carryseed/SKILL.md"
@@ -102,7 +87,7 @@ Build instructions and scripts: docs/vm.md and vm/build-kernel.sh in Carryseed.
 SOURCES
     "$source_dir/bundle-gpu.sh"
 fi
-if [ "$ios" = 26 ]; then
-    "$source_dir/prepare-ios26.sh"
+if [ -n "${CARRYSEED_RUNTIME:-}" ]; then
+    "$source_dir/prepare-runtime.sh"
 fi
 codesign -f -s - --entitlements "$source_dir/Carryseed.entitlements" "$bundle"

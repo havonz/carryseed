@@ -7,46 +7,74 @@ under libkrun (Hypervisor.framework), with gpu-host drawing iOS's Metal on the M
 ([mac-gpu.md](mac-gpu.md)). Docker is a build dependency only. The bundle contains no iOS
 firmware.
 
-## macOS 26 and iOS 26
+## Multiple iOS versions
 
-Use an Apple silicon Mac with Xcode. The following builds were tested on macOS 26.7.4
-with Xcode 26.3. Place an unmodified, signed upstream Carryseed 0.16.6 application
-in `work/runtime/Carryseed.app`, or point `CARRYSEED_RUNTIME` at its location. Run
-these commands from the repository root. The first command prepares the pinned GPU headers.
+On an Apple silicon Mac with Xcode, the iOS SDK and a running arm64 Docker engine, put
+the signed upstream Carryseed 0.16.6 application in `work/runtime/Carryseed.app`, or
+point `CARRYSEED_RUNTIME` to its location. From the repository root run
 
 ```sh
 scripts/gpu-sources.sh reims-vgpu
 CARRYSEED_RUNTIME="$PWD/work/runtime/Carryseed.app" tools/mac-panel/build.sh
-CARRYSEED_IOS=26 CARRYSEED_RUNTIME="$PWD/work/runtime/Carryseed.app" tools/mac-panel/build.sh
+open build/mac-panel/Carryseed.app
 ```
 
-| iPhone 14 system | Local app | Folder under `~/Library/Application Support/` |
+In **New Device**, choose a model and system, then download from Apple or select the matching
+IPSW. Changing versions clears a previously selected file. Create a new device to run another
+system. A copy or snapshot retains the original system. The CLI's `devices` result includes
+`version` and `build` for each device.
+
+| Device | System | Last local test on macOS 26.7.4 |
 | --- | --- | --- |
-| iOS 27.2.1 (24B156), default | `build/mac-panel/Carryseed.app` | `Carryseed` |
-| iOS 26.6.2 (23G90) | `build/mac-panel-ios26/Carryseed-iOS26.app` | `Carryseed-XXTouch26` |
+| iPhone 14 | 27.2.1 (24B156) | Reaches the Home Screen while 26.6.2 is running |
+| iPhone 14 | 26.6.2 (23G90) | Reaches the Home Screen while 27.2.1 is running |
+| iPhone 14 | 18.6.2 (22G100) | Experimental. SpringBoard runs, but Setup Assistant requires activation before the Home Screen is available. |
+| iPhone 14 | 17.7 (21H16) | Experimental. Installed, but backboardd waits on container services. |
+| iPhone 14 | 16.6.1 (20G81) | Experimental. SpringBoard started without a usable frame. Media and location services failed. |
+| iPhone 13 | 15.6.1 (19G82) | Experimental. System extracted. The dynamic loader failed during data volume creation. |
 
-The host build checks the upstream app's signature and build number and recompiles the
-panel, CLI, GPU host and VM launcher. The default build copies both VM images unchanged.
-On macOS 26 the [Metal adapter](mac-gpu.md#macos-26-compatibility-build) supports the
-iPhone 14 shaders tested so far. Apple TV OTA installation requires macOS 27 for LZRaven.
+**Show experimental systems** exposes the last four options. The older systems have a
+separate Metal driver. On 22G100 and 20G81, some media routing, flashlight and Wi-Fi
+services are unavailable during startup. Apple TV OTA installation requires macOS 27.
 
-The iOS 26 build also requires Python 3, the iOS SDK and an arm64 Docker engine. It replaces
-only the iPhone 14 firmware selection in the model table. Other models keep their usual
-firmware. The panel and the VM use the same generated table. The script updates the copy
-of `rootfs.img` with the table, `fwprep` and `idroid-installd`, and checks that `ikernel`
-is unchanged. The iOS version and dpkg firmware packages report 26.6.2. The upstream
-kernel still reports Darwin 27.2.0 via `uname -r`.
+On iOS 18.6.2, Setup Assistant needs the original device management service (`dmd`) to
+finish loading its controls. Existing disks get the updated service list at the next boot.
+On the test VM, choosing Continue produced an activation error even though
+the device could load an HTTPS page.
 
-Each build has its own app identifier, logs and control socket. Use the corresponding
-app's `Contents/MacOS/carryseed` CLI. Keep the two device directories separate, including
-when overriding `CARRYSEED_DATA_DIR`. The local apps are ad hoc signed. Installing an
-upstream update replaces the local changes.
+The release-based build checks the upstream app's signature and build number and updates
+the installation tools in a copy of its Linux image. By default the original `ikernel`
+runs iOS 18, 26 and 27. Its Darwin release remains 27.2.0. iOS 16 and 17 use a second,
+locally compiled `ikernel` for their older loader ABI.
+
+To use this checkout's `ikernel` on **all** devices, build the local variant in its own output directory.
+
+```sh
+CARRYSEED_IKERNEL=local CARRYSEED_RUNTIME="$PWD/work/runtime/Carryseed.app" tools/mac-panel/build.sh
+open build/mac-panel-local/Carryseed.app
+```
+
+Both builds share your devices. Quit the previous app before opening another build.
+The apps are ad hoc signed. Installing an upstream update replaces the local changes.
+
+System selection is per device. The Mac saves the firmware build in `device.plist` and sends
+it with the hardware identifier to the VM. Both `docker/devices.py` and `fwprep` select the
+corresponding entry from `tools/fwprep/devices.json`. Keep previously released builds in
+the table. To extend a model, add the version's OS, IPSW members and first start sizes to
+its `versions` array. Set `experimental` to a short description of outstanding limitations
+until a clean install, restart and Home Screen have been verified.
+
+For iPhone 14 devices without a saved build number, Carryseed assumes 24B156
+in its main library and 23G90 in libraries from standalone iOS 26 builds.
+The device list includes both. Disks stay in their original directories.
+Quit the old application before starting the same device in the new one.
+The previous build-time `CARRYSEED_IOS` switch is no longer needed.
 
 ## Build from the repository root
 
 Leave `CARRYSEED_RUNTIME` unset to bundle locally built VM images and GPU libraries.
 This includes this fork's changes to recursive IOKit property lookup and paired IPv4/IPv6
-listeners in `ikernel`. Set `CARRYSEED_IOS=26` on the final panel build for iOS 26.
+listeners in `ikernel`. Rebuild the VM image when changing the device table or loader.
 The full toolchain below uses newer SDKs for some guest targets.
 
 Use an Apple silicon Mac with Xcode and the iOS SDK used by the guest helpers,

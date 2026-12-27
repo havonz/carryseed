@@ -67,7 +67,7 @@ final class Device {
         (value(key) as? NSNumber)?.boolValue ?? (value(key) as? NSString)?.boolValue ?? false
     }
     func set(_ value: Any?, forKey key: String) {
-        guard key != "model", key != "storage" else { return }
+        guard key != "model", key != "build", key != "storage" else { return }
         if legacy { UserDefaults.standard.set(value, forKey: key); return }
         var updated = values
         updated[key] = value
@@ -123,20 +123,45 @@ final class DeviceStore {
             try migrate(root)
             try files.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        for folder in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        try loadDevices(in: directory, previous26: false)
+        // Standalone iOS 26 builds used a build-specific suffix. Open their
+        // device directories in place so both versions lock the same disks.
+        if root.lastPathComponent == carryseedFolder {
+            let parent = root.deletingLastPathComponent()
+            let siblings = (try? files.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)) ?? []
+            for old in siblings.sorted(by: { $0.path < $1.path })
+                where old.lastPathComponent.wholeMatch(of: #/Carryseed-[a-zA-Z0-9_-]+26/#) != nil {
+                let devices = old.appendingPathComponent("Devices", isDirectory: true)
+                guard (try? old.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true,
+                      (try? devices.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
+                try loadDevices(in: devices, previous26: true)
+            }
+        }
+        devices.sort { $0.created < $1.created }
+    }
+
+    private func loadDevices(in location: URL, previous26: Bool) throws {
+        for folder in try files.contentsOfDirectory(at: location, includingPropertiesForKeys: nil)
             where UUID(uuidString: folder.lastPathComponent) != nil {
             do {
                 let data = try Data(contentsOf: folder.appendingPathComponent("device.plist"))
                 guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
                       values["name"] is String, values["created"] is Date,
-                      let id = values["model"] as? String, let model = DeviceModel.named(id)
+                      let id = values["model"] as? String,
+                      values["build"] == nil || values["build"] is String,
+                      !devices.contains(where: { $0.id == folder.lastPathComponent })
                 else { throw CocoaError(.fileReadCorruptFile) }
+                let oldBuild = id == "iPhone14,7" ? (previous26 ? "23G90" : "24B156") : nil
+                let build = values["build"] as? String ?? oldBuild
+                guard let model = DeviceModel.named(id, build: build) else {
+                    throw CocoaError(.fileReadCorruptFile, userInfo: [
+                        NSLocalizedDescriptionKey: "Unknown firmware \(build ?? "") for \(id)"])
+                }
                 devices.append(Device(folder: folder, model: model, values: values))
             } catch {
                 fputs("Skipping device \(folder.lastPathComponent): \(error.localizedDescription)\n", stderr)
             }
         }
-        devices.sort { $0.created < $1.created }
     }
 
     // Publish the whole directory with a single rename. If interrupted, resume the
@@ -269,6 +294,7 @@ final class DeviceStore {
         try files.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: stage) }
         var values = source?.values ?? ["model": model.identifier]
+        values["build"] = model.system.build
         values["name"] = name
         values["created"] = Date()
         // A device of its own, a copy too: other serial numbers than any other's.

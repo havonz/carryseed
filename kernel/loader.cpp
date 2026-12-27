@@ -183,20 +183,26 @@ void make_dynamic_region(const char* guest_dir) {
     fatal("dynamic region: %s", strerror(errno));
   vm::mark(addr, len, true);
   auto* p = reinterpret_cast<uint8_t*>(addr);
-  memcpy(p, "dyld_data    v3", 16);
+  // dyld-1066 and dyld-1165 expect the original 32-byte file ID record.
+  const auto& id = identity::get();
+  const bool v0 = identity::phone() &&
+                  (!strncmp(id.os_version, "16.", 3) || !strncmp(id.os_version, "17.", 3));
+  memcpy(p, v0 ? "dyld_data    v0" : "dyld_data    v3", 16);
   uint32_t fsid[2] = {static_cast<uint32_t>(g_cache.dev), 0};
   uint32_t objid[2] = {static_cast<uint32_t>(g_cache.ino), static_cast<uint32_t>(g_cache.ino >> 32)};
   memcpy(p + 16, fsid, 8);
   memcpy(p + 24, objid, 8);
-  // The OS cryptex's path is empty where the cache is on the System volume (watchOS).
-  static const char kCryptex[] = "/System/Cryptexes/OS";
-  bool cryptex = strncmp(guest_dir, kCryptex, sizeof kCryptex - 1) == 0;
-  uint32_t cryptex_off = 80;
-  memcpy(p + 32, &cryptex_off, 4);
-  strcpy(reinterpret_cast<char*>(p + cryptex_off), cryptex ? kCryptex : "");
-  uint32_t cache_off = 256;
-  memcpy(p + 36, &cache_off, 4);
-  strcpy(reinterpret_cast<char*>(p + cache_off), cache_guest_path());
+  if (!v0) {
+    // The OS cryptex's path is empty where the cache is on the System volume (watchOS).
+    static const char kCryptex[] = "/System/Cryptexes/OS";
+    bool cryptex = strncmp(guest_dir, kCryptex, sizeof kCryptex - 1) == 0;
+    uint32_t cryptex_off = 80;
+    memcpy(p + 32, &cryptex_off, 4);
+    strcpy(reinterpret_cast<char*>(p + cryptex_off), cryptex ? kCryptex : "");
+    uint32_t cache_off = 256;
+    memcpy(p + 36, &cache_off, 4);
+    strcpy(reinterpret_cast<char*>(p + cache_off), cache_guest_path());
+  }
   mprotect(p, len, PROT_READ);
   register_file(g_cache.dev, g_cache.ino, cache_guest_path());
 }
@@ -851,6 +857,24 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
       uint32_t initprot = rd<uint32_t>(c + 60);
       if (vmsize && vmaddr >= vm::kGuestLo) {
         if (!vm::range_in_guest(vmaddr, vmsize)) { close(fd); return 8; }
+        // Older dyld asks TASK_DYLD_INFO for its initial image list before
+        // it publishes the shared cache's list via proc_set_dyld_images.
+        if (filetype == 7 && !strncmp(name, "__DATA", 6)) {
+          const uint32_t sections = rd<uint32_t>(c + 64);
+          if (sections > (size - 72) / 80) { close(fd); return 8; }
+          for (uint32_t j = 0; j < sections; ++j) {
+            const uint8_t* section = c + 72 + 80 * j;
+            if (memcmp(section, "__all_image_info", 16) != 0) continue;
+            const uint64_t addr = rd<uint64_t>(section + 32);
+            const uint64_t bytes = rd<uint64_t>(section + 40);
+            if (addr < vmaddr - slide || bytes > vmsize || addr - (vmaddr - slide) > vmsize - bytes || bytes > UINT32_MAX) {
+              close(fd);
+              return 8;
+            }
+            out->image_info = addr + slide;
+            out->image_info_size = static_cast<uint32_t>(bytes);
+          }
+        }
         uint64_t mapped = 0;
         if (filesize) {
           if (base && (fileoff > limit || filesize > limit - fileoff)) { close(fd); return 8; }

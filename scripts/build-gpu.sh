@@ -13,6 +13,13 @@ set -eu
 build_bundle() {
     local SRC=$RVG/guest/bundle OUT=$GPU_OUT/bundle COMPAT=$REPO/gpu/bundle/compat
     local SDK MIN=${IOS_MIN:-27.0} JOBS=${JOBS:-10} OBJ=$GPU_OUT/bundle/obj
+    local compat_obj=
+    if [ "${1:-}" = legacy ]; then
+        OUT=$GPU_OUT/bundle-legacy
+        OBJ=$OUT/obj
+        MIN=15.0
+        compat_obj=$OBJ/error-domains.obj
+    fi
     SDK=$(xcrun --sdk iphoneos --show-sdk-path)
     mkdir -p "$OBJ"
     local COMMON="-arch arm64e -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -Os -Wall -Wextra -Werror \
@@ -53,12 +60,17 @@ build_bundle() {
 
     # IOGPU, private (no SDK has it): the device class's superclass is a link-time
     # dependency, bound two-level so dyld loads IOGPU with the bundle; compat's stub names it.
+    if [ -n "$compat_obj" ]; then
+        # Older Metal versions also lack the error domains used by tensor and IO stubs.
+        xcrun clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min="$MIN" -fobjc-arc -Os -Wall -Werror \
+            -c "$COMPAT/watch/RgfxWatchCompat.m" -o "$compat_obj"
+    fi
     local B=$OUT/reims-graphics.bundle WIRE
     rm -rf "$B"; mkdir -p "$B"
     xcrun clang++ -arch arm64e -isysroot "$SDK" -miphoneos-version-min="$MIN" -fobjc-arc \
         -Wl,-objc_stubs_small -bundle -undefined dynamic_lookup \
         -framework Metal -framework Foundation -framework IOKit -framework IOSurface \
-        -F "$COMPAT" -framework IOGPU "$OBJ"/*.o -o "$B/reims-graphics"
+        -F "$COMPAT" -framework IOGPU "$OBJ"/*.o ${compat_obj:+"$compat_obj"} -o "$B/reims-graphics"
     WIRE=$(sed -n 's/^#define RGFX_VERSION \([0-9][0-9]*\)$/\1/p' \
         "$RVG/crates/reims-vgpu-graphics/include/reims_graphics_wire.h")
     # iOS bundles are flat: the plist and the executable side by side.
@@ -66,6 +78,7 @@ build_bundle() {
     : > "$B/wire-version-$WIRE"
     codesign --force --sign - "$B"
     echo "built $B (wire $WIRE)"
+    if [ -n "$compat_obj" ]; then return; fi
     # The watch's: the same objects linked once more and marked as watchOS's. The watchOS SDK
     # has no Metal, IOKit or IOSurface to build against; the watch's firmware has all three
     # under the same names, less two constants of Metal that compat/watch defines.
@@ -125,7 +138,8 @@ build_bundle() {
 
 for part in "${@:-bundle}"; do
     case "$part" in
-        bundle) build_bundle ;;
-        *) echo "build-gpu.sh: no part '$part' (bundle)" >&2; exit 2 ;;
+        bundle) build_bundle; build_bundle legacy ;;
+        legacy) build_bundle legacy ;;
+        *) echo "build-gpu.sh: no part '$part' (bundle or legacy)" >&2; exit 2 ;;
     esac
 done

@@ -819,6 +819,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   loader::Image dyld;
   if (int e = loader::map_dylinker("/usr/lib/dyld", &dyld)) fatal("cannot load dyld: errno %d", e);
 
+  if (dyld.image_info) set_dyld_info(dyld.image_info, dyld.image_info_size);
   g_debug_info.pid = self().pid;
   g_debug_info.program = reinterpret_cast<uint64_t>(g_exe_path);
   g_debug_info.threads = live_threads_table();

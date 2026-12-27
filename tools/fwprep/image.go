@@ -65,6 +65,18 @@ func openImageSource(path string, source io.ReaderAt, size int64) (*image, error
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		img.source, img.size = archiveReader{r, path}, r.Size()
+	} else if size >= 512 {
+		var footer [512]byte
+		if _, err := source.ReadAt(footer[:], size-512); err != nil {
+			return nil, err
+		}
+		if string(footer[:4]) == "koly" {
+			r, n, err := openUDIF(source, size, footer[:])
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			img.source, img.size = r, n
+		}
 	}
 	return img, nil
 }

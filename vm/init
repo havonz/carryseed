@@ -78,6 +78,8 @@ case "$device" in
     ""|*[!A-Za-z0-9,]*) export IDROID_DEVICE=iPhone14,7 ;;
     *) export IDROID_DEVICE="$device" ;;
 esac
+build=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^carryseed\.build=//p')
+[ -z "$build" ] || export IDROID_BUILD="$build"
 mount -t sysfs sysfs /sys
 mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
 # libkrun's console is virtio's hvc0. carryseed.gpu= names the Mac's GPU host (vsock:2:PORT).

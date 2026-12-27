@@ -3989,7 +3989,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let model = vm.device.model
         let on = vm.running && vm.ports.count == 5 && !closing
         return ControlDevice(id: vm.device.id, name: vm.device.name, model: model.name, system: model.os,
-                             family: model.family.rawValue, state: vm.active ? vm.state : "Stopped",
+                             version: model.system.version, build: model.system.build, family: model.family.rawValue, state: vm.active ? vm.state : "Stopped",
                              panelPort: on ? vm.ports[0] : nil, web: on ? vm.webPanelURL : nil,
                              turn: view.turn, front: window.isMainWindow, develop: vm.develops,
                              packages: model.capabilities.packages,
@@ -5515,7 +5515,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         let initial: [Device]
         do {
             if let path = ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"] {
-                initial = [Device(folder: URL(fileURLWithPath: path), legacy: true)]
+                let env = ProcessInfo.processInfo.environment
+                guard let model = DeviceModel.named(env["CARRYSEED_DEVICE"] ?? "iPhone14,7", build: env["CARRYSEED_BUILD"]) else {
+                    throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: "Unknown device or firmware build."])
+                }
+                initial = [Device(folder: URL(fileURLWithPath: path), model: model, legacy: true)]
             } else {
                 // PLAN.md 10.5: no devices, the home window (and New Device); one, its own
                 // window; several, the ones running at the last quit, else the home window.
@@ -5551,7 +5555,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         let open = controllers.values.filter { !$0.closing }.map(\.controlDevice)
         let rest = (store?.devices ?? []).filter { device in !open.contains { $0.id == device.id } }.map {
             ControlDevice(id: $0.id, name: $0.name, model: $0.model.name, system: $0.model.os,
-                          family: $0.model.family.rawValue, state: "Stopped", panelPort: nil, web: nil,
+                          version: $0.model.system.version, build: $0.model.system.build, family: $0.model.family.rawValue, state: "Stopped", panelPort: nil, web: nil,
                           turn: 0, front: false, develop: $0.bool(forKey: GuestVM.developKey),
                           packages: $0.model.capabilities.packages)
         }

@@ -72,7 +72,7 @@ func (f firmwareSet) members() []ipswMember {
 		m = append(m, ipswMember{f.appCryptexImage, f.appCryptexSize, false})
 	}
 	if f.cryptexImage != "" {
-		m = append(m, ipswMember{f.cryptexImage, f.cryptexSize, true})
+		m = append(m, ipswMember{f.cryptexImage, f.cryptexSize, strings.HasSuffix(f.cryptexImage, ".aea")})
 	}
 	return append(m, ipswMember{f.systemImage, f.systemSize, true})
 }

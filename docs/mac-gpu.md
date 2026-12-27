@@ -34,7 +34,7 @@ The adapter is inactive on macOS 27 and later.
 This is an experimental port for the iPhone 14. A shader requiring newer instructions
 or a different compiler layout may still fail. On macOS 26.7.4 the Bluetooth and
 Battery icons in Settings sometimes show only their background. Other device families
-have not been validated with this build. See [the build instructions](vm.md#macos-26-and-ios-26).
+have not been validated with this build. See [the build instructions](vm.md#multiple-ios-versions).
 
 ## What exists
 

@@ -5,9 +5,12 @@ import io
 import json
 import os
 import re
+import plistlib
+import tempfile
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -33,7 +36,7 @@ class ModelTableTests(unittest.TestCase):
 
     def test_models(self):
         table = devices.load()
-        self.assertEqual(list(table), ["iPhone14,7", "iPhone14,8", "iPhone19,2", "iPhone19,3", "iPhone19,4",
+        self.assertEqual(list(table), ["iPhone14,7", "iPhone14,5", "iPhone14,8", "iPhone19,2", "iPhone19,3", "iPhone19,4",
                                        "iPad14,1", "iPad16,8", "Watch7,1", "RealityDevice14,1", "AppleTV14,1",
                                        "HomeAccessory17,1"])
         self.assertIn(devices.DEFAULT, table)
@@ -86,8 +89,8 @@ class ModelTableTests(unittest.TestCase):
                          {"Firmware/all_flash/DeviceTree.v63ap.im4p", "Firmware/all_flash/DeviceTree.v64ap.im4p"})
 
     def test_ios26_download_plan(self):
-        phone = devices.load()["iPhone14,7"]
-        phone.update(phone.pop("ios26"))
+        with patch.dict(os.environ, IDROID_DEVICE="iPhone14,7", IDROID_BUILD="23G90"):
+            phone = devices.load()["iPhone14,7"]
         self.assertEqual(devices.title(phone), "iPhone 14 (iOS 26.6.2 / 23G90)")
         self.assertEqual(devices.members(phone), {
             "Firmware/all_flash/DeviceTree.d27ap.im4p": 51407,
@@ -95,6 +98,21 @@ class ModelTableTests(unittest.TestCase):
             "094-96468-092.dmg.aea": 2013265920,
             "094-95912-090.dmg.aea": 7784628224,
         })
+
+    def test_disk_build_is_pinned(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+                os.environ, IDROID_DATA=folder, IDROID_DEVICE=devices.DEFAULT, IDROID_BUILD="23G90"):
+            root = Path(folder) / "root"
+            version = root / "System/Library/CoreServices/SystemVersion.plist"
+            version.parent.mkdir(parents=True)
+            (root / ".system-volume").touch()
+            version.write_bytes(plistlib.dumps({"ProductBuildVersion": "23G90"}))
+            self.assertEqual(self.shell("shell", devices.DEFAULT)[0], 0)
+            with patch.dict(os.environ, IDROID_BUILD="24B156"):
+                self.assertEqual(self.shell("shell", devices.DEFAULT), (1, []))
+            with patch.dict(os.environ, IDROID_BUILD="19G82"):
+                with self.assertRaises(ValueError):
+                    devices.load()
 
     def test_generations(self):
         # What a generation asks of the Mac is something fw/isa_census.py counts in a cache.

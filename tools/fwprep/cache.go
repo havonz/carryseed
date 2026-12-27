@@ -28,8 +28,8 @@ import (
 // signed pointer is the plain pointer. This does once, in place, what the kernel and dyld
 // would do at every boot:
 //
-//   - applies slide info v5 with slide 0: every chained rebase becomes the raw pointer
-//     (regular: value_add + offset | high8 << 56; auth: value_add + offset, no signature);
+//   - applies slide info v3 or v5 with slide 0: every chained rebase becomes the raw pointer
+//     for its target layout, preserving the high byte of a tagged address;
 //   - rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in executable mappings (Linux keeps
 //     TPIDRRO_EL0 at zero; ikernel keeps the guest's thread pointer in x18, which Apple's
 //     ABI leaves to the platform);
@@ -329,19 +329,19 @@ func plainMappings(b []byte) ([]mapping, error) {
 	return out, nil
 }
 
-func applySlideV5(b []byte, m mapping) (int, error) {
-	if m.sfoff > uint64(len(b)) {
+func applyCacheSlide(b []byte, m mapping) (int, error) {
+	if !m.inFile(b) || m.sfsize == 0 {
 		return 0, fmt.Errorf("slide info out of range (mapping at %#x)", m.addr)
 	}
-	s := b[m.sfoff:]
+	s := b[m.sfoff : m.sfoff+m.sfsize]
 	if len(s) < 24 {
 		return 0, fmt.Errorf("short slide info (mapping at %#x)", m.addr)
 	}
 	version, pageSize, count := le.Uint32(s), le.Uint32(s[4:]), le.Uint32(s[8:])
-	if version != 5 {
+	if version != 3 && version != 5 {
 		return 0, fmt.Errorf("slide info v%d not handled (mapping at %#x)", version, m.addr)
 	}
-	if uint64(count)*2+24 > uint64(len(s)) {
+	if pageSize == 0 || uint64(count)*2+24 > uint64(len(s)) || uint64(count)*uint64(pageSize) > m.size {
 		return 0, fmt.Errorf("slide info page table out of range (mapping at %#x)", m.addr)
 	}
 	valueAdd := le.Uint64(s[16:])
@@ -351,19 +351,30 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 		if start == pageAttrNoRebase {
 			continue
 		}
-		loc := m.foff + uint64(page)*uint64(pageSize) + uint64(start)
+		base := m.foff + uint64(page)*uint64(pageSize)
+		limit := base + uint64(pageSize)
+		loc := base + uint64(start)
 		for {
-			if loc > uint64(len(b)) || uint64(len(b))-loc < 8 {
+			if loc > limit || limit-loc < 8 {
 				return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
 			}
 			raw := le.Uint64(b[loc:])
-			offset := raw & (1<<34 - 1)
-			next := (raw >> 52) & 0x7FF
-			var value uint64
-			if raw>>63 != 0 {
-				value = valueAdd + offset
+			// dyld_cache_format.h: v3 stores a split absolute address or a
+			// 32-bit offset. v5 uses a base-relative offset for both layouts.
+			var next, value uint64
+			if version == 3 {
+				next = (raw >> 51) & 0x7ff
+				if raw>>63 != 0 {
+					value = valueAdd + uint64(uint32(raw))
+				} else {
+					value = (raw & (1<<43 - 1)) | ((raw>>43)&0xff)<<56
+				}
 			} else {
-				value = (valueAdd + offset) | ((raw>>34)&0xFF)<<56
+				next = (raw >> 52) & 0x7ff
+				value = valueAdd + (raw & (1<<34 - 1))
+				if raw>>63 == 0 {
+					value |= ((raw >> 34) & 0xff) << 56
+				}
 			}
 			le.PutUint64(b[loc:], value)
 			fixed++
@@ -1282,7 +1293,7 @@ func prepareCacheFile(path string, o Options, patch bool) error {
 			if m.sfsize == 0 {
 				continue
 			}
-			if _, err := applySlideV5(b, m); err != nil {
+			if _, err := applyCacheSlide(b, m); err != nil {
 				return err
 			}
 		}

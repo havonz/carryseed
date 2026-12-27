@@ -49,13 +49,12 @@ everything lives in the repository. How this runs on the Mac (the VM, the GPU, t
 preparation step, compiled for the VM and as a host binary
 (`build/host/fwprep`) for computer-side scripts:
 
-1. **Firmware download / import (`SetupActivity`, `FirmwareDownload.java`).** The app
-   downloads the three IPSW members it needs (the device tree, the System volume, and the OS
-   cryptex — ~11 GB) from Apple's CDN via HTTP byte ranges, resumable and verified against
-   the ZIP's CRCs, into `files/firmware/` (or reads them directly from a local IPSW on the
-   phone).
-2. **Unpacking (`fwprep install`).** Reads the APFS images directly out of the AEA archives
-   (using the key from the URL Apple embeds in them) and unpacks the System volume and OS
+1. **Firmware download / import.** The Mac panel selects a hardware identifier and OS build
+   for each device. The guest reads the IPSW members for that pair from the model table via
+   HTTP byte ranges or from the chosen IPSW on a read-only disk.
+2. **Unpacking (`fwprep install`).** Older restore images use a UDIF block map. The reader
+   exposes its APFS partition and decompresses LZFSE runs on demand. Newer firmware uses
+   AEA archives. The installer unpacks the System volume and any OS
    cryptex into the root directory. The AEA reader passes authenticated plaintext buffers
    directly to its cache. It recycles an evicted buffer only after the last reader has
    finished copying from it. The APFS reader keeps parsed nodes with their validated
@@ -65,7 +64,7 @@ preparation step, compiled for the VM and as a host binary
    its other names. The install skips the dyld symbols, atlas and maps that cache
    preparation would delete. The standalone `fwprep extract` keeps them.
 3. **Shared cache (`fwprep cache`).** During installation, each worker rebases a subcache
-   at slide 0 and rewrites thread-pointer accesses and ISA compatibility instructions
+   at slide 0 using the v3 or v5 layout and rewrites thread-pointer accesses and ISA compatibility instructions
    (`-ldar`, `-nopauth`) as soon as it finishes writing that file. This avoids reading
    several GB back from storage. The cache step then uses the main file's UUID to select
    and apply the patches defined in `tools/fwprep/cache.go`. The standalone `fwprep cache`

@@ -490,6 +490,14 @@ bool parse(Request& rq) {
         p += 12;
       } else {
         if (end - p < 16) return false;
+        if (type == 2 && rq.id == gen::MIG_mach_ports_register && count == 1) {
+          uint32_t ports;
+          uint64_t address;
+          memcpy(&address, p, sizeof address);
+          memcpy(&ports, p + 12, sizeof ports);
+          if (ports > 3 || (ports && !trap::copy_in(rq.ports, address, ports * sizeof(uint32_t)))) return false;
+          rq.nports = ports;
+        }
         p += 16;  // OOL, OOL ports, guarded port
       }
     }
@@ -800,7 +808,17 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       // _kernelrpc_mach_ports_lookup3 (same id): three port descriptors
       uint32_t names[3] = {0, 0, 0}, disp[3] = {MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND};
       for (int k = 0; k < 3; ++k) ipc::registered_get(static_cast<int>(rq.kobj_data), k, &names[k]);
-      n = r.ports(names, disp, 3);
+      // iOS 16 launchd_cache_loader expects the older mach_port_array_t
+      // reply. The newer three inline descriptors exceed its receive buffer.
+      if (identity::phone() && !strncmp(identity::get().os_version, "16.", 3)) {
+        const uint32_t count = 3;
+        // kernel_send consumes the array after serve returns.
+        static thread_local uint32_t registered[3];
+        memcpy(registered, names, sizeof registered);
+        n = r.ool_ports(registered, count, MACH_MSG_TYPE_MOVE_SEND, &count, sizeof count);
+      } else {
+        n = r.ports(names, disp, 3);
+      }
       return 0;
     }
     case gen::MIG_host_get_io_main: {

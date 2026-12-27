@@ -345,6 +345,11 @@ int main(int argc, char** argv) {
     fprintf(stderr, "krun-vm: invalid CARRYSEED_DEVICE\n");
     return 1;
   }
+  const char* build = getenv("CARRYSEED_BUILD");
+  if (build && (strlen(build) > 32 || strspn(build, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(build))) {
+    fprintf(stderr, "krun-vm: invalid CARRYSEED_BUILD\n");
+    return 1;
+  }
   // CARRYSEED_REFRESH: how often iOS draws at most, in Hz (the Mac's screen's), as
   // carryseed.refresh=. Without it, vm/init's 60.
   char refresh[40] = "";
@@ -368,11 +373,12 @@ int main(int argc, char** argv) {
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s%s%s",
+                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s%s%s%s%s",
                     refresh, firmware_arg,
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
                     packages && *packages ? " carryseed.packages=" : "", packages && *packages ? packages : "",
                     device && *device ? " carryseed.device=" : "", device && *device ? device : "",
+                    build && *build ? " carryseed.build=" : "", build && *build ? build : "",
                     unit && *unit ? " carryseed.unit=" : "", unit && *unit ? unit : "",
                     debug_shell ? " carryseed.shell=1" : "");
   if (cl < 0 || (size_t)cl >= sizeof cmdline || (extra && strpbrk(extra, " \t\n"))) {

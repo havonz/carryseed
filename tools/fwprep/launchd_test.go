@@ -495,7 +495,7 @@ func TestDisableDaemonsPreservesExistingOnFailure(t *testing.T) {
 	}
 	defer os.Chmod(db, 0o755)
 
-	if err := disableDaemons(db, false, false); err == nil {
+	if err := disableDaemons(db, launchdProfile{}); err == nil {
 		t.Fatal("expected error writing into read-only directory")
 	}
 	after, err := os.ReadFile(path)
@@ -710,7 +710,7 @@ func TestBothRestoreFilesAreWrittenTogether(t *testing.T) {
 func TestLocationdIsThePhonesAlone(t *testing.T) {
 	for _, watch := range []bool{false, true} {
 		db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
-		if err := disableDaemons(db, watch, false); err != nil {
+		if err := disableDaemons(db, launchdProfile{watch: watch}); err != nil {
 			t.Fatal(err)
 		}
 		var disabled map[string]any
@@ -746,7 +746,7 @@ func TestSharingdServesTheShareSheet(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(db, "disabled.plist"), old, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := disableDaemons(db, false, false); err != nil {
+	if err := disableDaemons(db, launchdProfile{}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
@@ -784,7 +784,7 @@ func TestControlWidgetIntentDaemons(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(db, "disabled.plist"), old, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := disableDaemons(db, false, false); err != nil {
+	if err := disableDaemons(db, launchdProfile{}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
@@ -822,7 +822,7 @@ func TestBookassetdReenabled(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(db, "disabled.plist"), old, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := disableDaemons(db, false, false); err != nil {
+	if err := disableDaemons(db, launchdProfile{}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
@@ -914,7 +914,7 @@ func TestLskddDisabled(t *testing.T) {
 	}
 
 	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
-	if err := disableDaemons(db, false, false); err != nil {
+	if err := disableDaemons(db, launchdProfile{}); err != nil {
 		t.Fatalf("disableDaemons: %v", err)
 	}
 	raw, err = os.ReadFile(filepath.Join(db, "disabled.plist"))
@@ -2193,7 +2193,7 @@ func TestPhoneFlashlightService(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Changing builds must also invalidate a previously pruned cache.
-	for _, build := range []string{"24B156", "23G90", "24B156"} {
+	for _, build := range []string{"24B156", "23G90", "22G100", "21H16", "20G81", "24B156"} {
 		if err := writePlist(version, map[string]any{"ProductBuildVersion": build}); err != nil {
 			t.Fatal(err)
 		}
@@ -2210,8 +2210,56 @@ func TestPhoneFlashlightService(t *testing.T) {
 		}
 		job := doc["LaunchDaemons"].(map[string]any)[camera].(map[string]any)
 		got := job["MachServices"].(map[string]any)["#Then"].(map[string]any)
-		if _, ok := got[flashlight]; ok != (build != "23G90") || got["other.camera.service"] != true {
+		if _, ok := got[flashlight]; ok != (build == "24B156" || build == "21H16") || got["other.camera.service"] != true {
 			t.Errorf("%s: unexpected camera services %v", build, got)
+		}
+	}
+}
+
+// A device installed before the iOS 18 correction has both a pruned cache
+// and disabled overrides. Keeping just the job still leaves Setup waiting.
+func TestSetupDeviceManagementMigration(t *testing.T) {
+	const key = "/System/Library/LaunchDaemons/com.apple.dmd.plist"
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	version := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
+	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
+	for _, p := range []string{cache, version} {
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := map[string]any{"Label": "com.apple.dmd", "RunAtLoad": true, "MachServices": map[string]any{"com.apple.dmd.policy": true}}
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{key: job}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, build := range []string{"24B156", "22G100", "23G90", "20G81"} {
+		if err := writePlist(version, map[string]any{"ProductBuildVersion": build}); err != nil {
+			t.Fatal(err)
+		}
+		if err := disableDaemons(db, launchdProfileFor(root)); err != nil {
+			t.Fatal(err)
+		}
+		if err := pruneLaunchdCache(root); err != nil {
+			t.Fatal(err)
+		}
+		var overrides, doc map[string]any
+		for file, out := range map[string]*map[string]any{cache: &doc, filepath.Join(db, "disabled.plist"): &overrides} {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := plist.Unmarshal(b, out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := doc["LaunchDaemons"].(map[string]any)[key]
+		if build == "22G100" {
+			if !reflect.DeepEqual(job, got) || overrides["com.apple.dmd"] != nil {
+				t.Errorf("%s: expected the original dmd job enabled", build)
+			}
+		} else if got != nil || overrides["com.apple.dmd"] != true {
+			t.Errorf("%s: dmd policy changed", build)
 		}
 	}
 }

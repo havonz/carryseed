@@ -453,18 +453,21 @@ func pruneLaunchdCache(root string) error {
 	}
 	var raw []byte
 	var doc map[string]any
-	watch := isWatch(root)
-	vision := isVision(root)
-	tv := isTV(root)
+	profile := launchdProfileFor(root)
 	wantVersion := launchdPruneVersion
-	noFlashlight := installedOS(root).ProductBuildVersion == "23G90" && rootMachine(root) == phoneModel
-	if noFlashlight {
+	legacyMedia := profile.d27Build == "22G100" || profile.d27Build == "20G81"
+	noFlashlight := profile.d27Build == "23G90" || legacyMedia
+	if profile.d27Build == "22G100" {
+		wantVersion = "p1-2-v20-22G100-media1-dmd1\n"
+	} else if legacyMedia {
+		wantVersion = "p1-2-v20-20G81-media1\n"
+	} else if noFlashlight {
 		wantVersion = "p1-2-v20-23G90-flash1\n"
 	}
-	if vision {
+	if profile.vision {
 		wantVersion = "p1-2-v20-vision2\n"
 	}
-	if tv {
+	if profile.tv {
 		wantVersion = "p1-2-v20-tv2\n"
 		if isHomeView(root) {
 			wantVersion = "p1-2-v20-home1\n"
@@ -501,17 +504,34 @@ func pruneLaunchdCache(root string) error {
 		return origErr
 	}
 
-	pruneLaunchdDocFor(doc, watch, vision, tv)
+	pruneLaunchdDocFor(doc, profile)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this.
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
-		// On this build the flashlight module waits indefinitely for the
-		// camera service during SpringBoard startup, before the first frame.
 		if noFlashlight {
-			camera, _ := lds["/System/Library/LaunchDaemons/com.apple.cameracaptured.plist"].(map[string]any)
-			services, _ := camera["MachServices"].(map[string]any)
-			enabled, _ := services["#Then"].(map[string]any)
-			delete(enabled, "com.apple.coremedia.flashlight")
+			// On these builds the lock screen waits for a camera service
+			// before it can draw. The older media server owns that service too.
+			for _, label := range []string{"cameracaptured", "mediaserverd", "audiomxd", "wifid"} {
+				job, _ := lds["/System/Library/LaunchDaemons/com.apple."+label+".plist"].(map[string]any)
+				services, _ := job["MachServices"].(map[string]any)
+				if enabled, ok := services["#Then"].(map[string]any); ok {
+					services = enabled
+				}
+				if label == "cameracaptured" || (label == "mediaserverd" && legacyMedia) {
+					delete(services, "com.apple.coremedia.flashlight")
+				}
+				// On the virtual hardware, boot-time media route discovery
+				// waits for audio devices and Setup blocks on the radio.
+				if legacyMedia && (label == "mediaserverd" || label == "audiomxd") {
+					delete(services, "com.apple.coremedia.routingcontext.xpc")
+					delete(services, "com.apple.coremedia.routediscoverer.xpc")
+					delete(services, "com.apple.coremedia.systemcontroller.xpc")
+					delete(services, "com.apple.mediaexperience.endpoint.xpc")
+				}
+				if legacyMedia && label == "wifid" {
+					delete(services, "com.apple.private.corewifi.internal-xpc")
+				}
+			}
 		}
 		ownJobs(root, lds)
 	}
@@ -631,6 +651,21 @@ func isVision(root string) bool {
 	return false
 }
 
+// The service cache and the disabled overrides must agree on every boot,
+// including a disk that already has overrides from a previous version.
+type launchdProfile struct {
+	watch, vision, tv bool
+	d27Build          string
+}
+
+func launchdProfileFor(root string) launchdProfile {
+	p := launchdProfile{watch: isWatch(root), vision: isVision(root), tv: isTV(root)}
+	if !p.watch && !p.vision && !p.tv && rootMachine(root) == phoneModel {
+		p.d27Build = installedOS(root).ProductBuildVersion
+	}
+	return p
+}
+
 // disabledLabels are the labels disabled on the root's kind of device.
 func disabledLabels(watch, vision bool) []string {
 	if !watch && !vision {
@@ -653,9 +688,10 @@ func disabledLabels(watch, vision bool) []string {
 	return out
 }
 
-func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false, false, false) }
+func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, launchdProfile{}) }
 
-func pruneLaunchdDocFor(doc map[string]any, watch, vision, tv bool) {
+func pruneLaunchdDocFor(doc map[string]any, profile launchdProfile) {
+	watch, vision, tv := profile.watch, profile.vision, profile.tv
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
 		for _, l := range disabledLabels(watch, vision) {
@@ -670,6 +706,11 @@ func pruneLaunchdDocFor(doc map[string]any, watch, vision, tv bool) {
 			if vision && visionNonfatalLabels[label] {
 				delete(job, "_PanicOnCrash")
 				delete(job, "com.apple.private.spawn-panic-crash-behavior")
+			}
+			// Setup on 18.6.2 repeatedly reconnects to the policy service
+			// before accepting input. Keep its original launch conditions.
+			if profile.d27Build == "22G100" && label == "com.apple.dmd" {
+				continue
 			}
 			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (vision && visionKeepLabels[label]) || (tv && tvKeepLabels[label]) {
 				continue
@@ -813,7 +854,7 @@ func jobCmd(args []string) error {
 	// depend on it: its error is reported with theirs (after tiann/iDroid#2698, which goes
 	// on to the launchd migration only).
 	stageErr := stageSystemApps(*root)
-	jobErr := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), isVision(*root))
+	jobErr := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), launchdProfileFor(*root))
 	if jobErr == nil {
 		jobErr = pruneLaunchdCache(*root)
 	}

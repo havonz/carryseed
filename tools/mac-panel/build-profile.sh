@@ -2,10 +2,10 @@
 # The builder, GPU bundler and release signer must select the same application.
 source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_dir=$(CDPATH='' cd -- "$source_dir/../.." && pwd)
-ios=${CARRYSEED_IOS:-27}
-case "$ios" in
-    27) output_dir="$repo_dir/build/mac-panel"; bundle_name=Carryseed ;;
-    26) output_dir="$repo_dir/build/mac-panel-ios26"; bundle_name=Carryseed-iOS26 ;;
-    *) echo "CARRYSEED_IOS must be 26 or 27." >&2; exit 1 ;;
+case "${CARRYSEED_IKERNEL:-release}" in
+    release) output_dir="$repo_dir/build/mac-panel" ;;
+    local) output_dir="$repo_dir/build/mac-panel-local" ;;
+    *) echo "CARRYSEED_IKERNEL must be release or local." >&2; exit 1 ;;
 esac
+bundle_name=Carryseed
 bundle="$output_dir/$bundle_name.app"

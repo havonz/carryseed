@@ -5,7 +5,7 @@ Carryseed runs the user space of an unmodified iOS firmware (iOS 27.2.1, iPhone 
 Apple Silicon Mac, in its own Linux virtual machine, with no CPU emulation. It is a fork of
 [iDroid](https://github.com/tiann/iDroid). This guide covers setting it up and using it. Building
 from source for development is in [building.md](building.md). For this fork's experimental
-macOS 26 support and separate iOS 26.6.2 devices, see the [Mac build guide](vm.md#macos-26-and-ios-26).
+macOS 26 support and per-device system versions, see the [Mac build guide](vm.md#multiple-ios-versions).
 
 ## What you need
 

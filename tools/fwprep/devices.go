@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
 )
 
@@ -27,12 +28,13 @@ type modelMember struct {
 }
 
 type deviceModel struct {
-	Identifier string `json:"identifier"`
-	Name       string `json:"name"`
-	Family     string `json:"family"`
-	Board      string `json:"board"`
-	ChipID     uint32 `json:"chipID"`
-	BoardID    uint32 `json:"boardID"`
+	Versions   []deviceModel `json:"versions"`
+	Identifier string        `json:"identifier"`
+	Name       string        `json:"name"`
+	Family     string        `json:"family"`
+	Board      string        `json:"board"`
+	ChipID     uint32        `json:"chipID"`
+	BoardID    uint32        `json:"boardID"`
 	OS         struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
@@ -78,6 +80,21 @@ type modelTable struct {
 	Devices []deviceModel `json:"devices"`
 }
 
+// One VM runs a single model/build. Keep the hardware and capabilities from
+// the parent model when selecting a different firmware for it.
+func (m *deviceModel) selectBuild(build string) bool {
+	if build == m.OS.Build {
+		return true
+	}
+	for _, version := range m.Versions {
+		if version.OS.Build == build {
+			m.OS, m.IPSW, m.OTA = version.OS, version.IPSW, version.OTA
+			return true
+		}
+	}
+	return false
+}
+
 // The table, and its models by identifier. A table that does not parse is a build's mistake.
 var models, modelsByID = func() (modelTable, map[string]*deviceModel) {
 	var t modelTable
@@ -87,6 +104,16 @@ var models, modelsByID = func() (modelTable, map[string]*deviceModel) {
 	by := map[string]*deviceModel{}
 	for i := range t.Devices {
 		by[t.Devices[i].Identifier] = &t.Devices[i]
+	}
+	if build := os.Getenv("IDROID_BUILD"); build != "" {
+		id := os.Getenv("IDROID_DEVICE")
+		if id == "" {
+			id = phoneDevice
+		}
+		if by[id] == nil || !by[id].selectBuild(build) {
+			fmt.Fprintf(os.Stderr, "unknown firmware %s for %s\n", build, id)
+			os.Exit(1)
+		}
 	}
 	return t, by
 }()

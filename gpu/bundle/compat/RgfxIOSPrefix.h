@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
 
-// The prefix of every ObjC++ file of reims-vgpu's guest bundle where it is built for iOS, in
-// place of its src/RgfxSdkCompat.h (which declares macOS 27 names for older macOS SDKs).
+// The prefix of every ObjC++ file of reims-vgpu's guest bundle where it is built for iOS, before its SDK compatibility declarations.
 //
 // The bundle is written against the macOS SDK. The iOS SDK declares the same Metal and IOKit
 // interfaces and marks the Mac-only members unavailable (managed storage, the 24-bit depth
@@ -26,6 +25,10 @@
 #include <IOKit/IOReturn.h>
 #pragma pop_macro("__API_UNAVAILABLE")
 #pragma pop_macro("API_UNAVAILABLE")
+
+#if __IPHONE_OS_VERSION_MAX_ALLOWED < 270000
+#include "RgfxSdkCompat.h"
+#endif
 
 // A Mac's GPU location, which the iOS SDK leaves out altogether (MTLDevice.h on macOS).
 typedef NS_ENUM(NSUInteger, MTLDeviceLocation) {

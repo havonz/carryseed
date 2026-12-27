@@ -28,6 +28,7 @@ struct ControlDevice {
     let name: String
     let model: String
     let system: String
+    let version, build: String
     let family: String
     let state: String
     let panelPort: UInt16?  // while iOS runs
@@ -714,7 +715,7 @@ final class ControlService: @unchecked Sendable {
         case "devices":
             return ["devices": devices().map { d -> [String: Any] in
                 ["id": d.id, "name": d.name, "model": d.model, "system": d.system, "family": d.family,
-                 "state": d.state, "running": d.panelPort != nil, "front": d.front]
+                 "version": d.version, "build": d.build, "state": d.state, "running": d.panelPort != nil, "front": d.front]
             }, "actions": Self.actions]
         case "screen": return try screen(request)
         case "apps": return try apps(request)

@@ -11,6 +11,7 @@ For the shell (entrypoint.sh):
 
 import json
 import os
+import plistlib
 import re
 import shlex
 import sys
@@ -31,7 +32,17 @@ def table_path() -> Path:
 def load() -> dict:
     with open(table_path(), encoding="utf-8") as f:
         table = json.load(f)
-    return {d["identifier"]: d for d in table["devices"]}
+    models = {d["identifier"]: d for d in table["devices"]}
+    build = os.environ.get("IDROID_BUILD")
+    identifier = os.environ.get("IDROID_DEVICE") or DEFAULT
+    if build:
+        model = models[identifier]
+        if model["os"]["build"] != build:
+            version = next((v for v in model.get("versions", []) if v["os"]["build"] == build), None)
+            if not version:
+                raise ValueError(f"Unknown firmware {build} for {identifier}")
+            model.update(version)
+    return models
 
 
 def title(device: dict) -> str:
@@ -56,14 +67,37 @@ def main(argv: list[str]) -> int:
     if len(argv) != 3 or argv[1] not in ("known", "shell"):
         print(__doc__, file=sys.stderr)
         return 2
-    device = load().get(argv[2])
+    try:
+        device = load().get(argv[2])
+    except (ValueError, KeyError) as error:
+        print(error, file=sys.stderr)
+        return 1
     if device is None:
         return 1
     if argv[1] == "shell":
+        # A device copied or opened by an older panel may still have the
+        # right hardware identifier but an entirely different system volume.
+        root = Path(os.environ.get("IDROID_DATA", "/data")) / "root"
+        if device.get("versions") and (root / ".system-volume").is_file():
+            try:
+                with (root / "System/Library/CoreServices/SystemVersion.plist").open("rb") as f:
+                    installed = plistlib.load(f)["ProductBuildVersion"]
+            except (OSError, ValueError, KeyError, plistlib.InvalidFileException) as error:
+                print(f"Cannot verify installed firmware: {error}", file=sys.stderr)
+                return 1
+            if installed != device["os"]["build"]:
+                print(f"Disk contains {installed}, expected {device['os']['build']}", file=sys.stderr)
+                return 1
         exclave = device.get("ipsw", {}).get("exclave", {}).get("name", "")
         app = device.get("ipsw", {}).get("appCryptex", {}).get("name", "")
         if not re.fullmatch(r"[a-z]+", device["family"]) or not re.fullmatch(r"[A-Za-z0-9. -]*", f"{exclave} {app}"):
             return 1
+        if device["os"]["name"] == "iOS":
+            major = int(device["os"]["version"].split(".")[0])
+            if major < 26:
+                print("MODEL_LEGACY_GPU=true")
+            if major in (16, 17):
+                print("MODEL_LEGACY_LOADER=true")
         print(f"MODEL_FAMILY={shlex.quote(device['family'])}")
         print(f"MODEL_PACKAGES={'true' if device['capabilities']['packages'] else 'false'}")
         print(f"MODEL_EXCLAVE={shlex.quote(exclave)}")

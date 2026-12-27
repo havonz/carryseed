@@ -738,6 +738,8 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
     private let picker = LocationPicker()
     /// The folder chosen for the device's disk; nil is Carryseed's own (Application Support).
     var location: URL? { picker.location }
+    private let experimental = NSButton(checkboxWithTitle: "Show experimental systems", target: nil, action: nil)
+    private let version = NSPopUpButton()
     private let source = NSPopUpButton()
     /// The firmware file chosen for this model; nil downloads it from Apple.
     private(set) var firmware: URL? { didSet { fillSource() } }
@@ -752,6 +754,11 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         super.init()
         let title = NSTextField(labelWithString: "New Device")
         title.font = .systemFont(ofSize: 15, weight: .semibold)
+        experimental.target = self
+        experimental.action = #selector(showExperimental)
+        experimental.controlSize = .small
+        experimental.font = .systemFont(ofSize: 12)
+        let headingRow = NSStackView(views: [title, NSView(), experimental])
         let list = NSStackView()
         list.orientation = .vertical
         list.alignment = .leading
@@ -766,13 +773,28 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
             list.addArrangedSubview(header)
             for model in models {
                 let row = ModelRow(model: model) { [weak self] in self?.choose(model) }
+                row.isHidden = model.experimental != nil
                 rows[model] = row
                 list.addArrangedSubview(row)
                 row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
             }
         }
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = list
+        list.translatesAutoresizingMaskIntoConstraints = false
+        let height = min(542, max(185, (NSScreen.main?.visibleFrame.height ?? 860) - 370))
+        NSLayoutConstraint.activate([
+            scroll.heightAnchor.constraint(equalToConstant: height),
+            list.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            list.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            list.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+        ])
         note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabelColor
+        note.preferredMaxLayoutWidth = 480
         nameField.delegate = self
         nameField.setAccessibilityLabel("Name")
         let nameLabel = NSTextField(labelWithString: "Name:")
@@ -780,6 +802,10 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         let place = picker.button
         let placeLabel = NSTextField(labelWithString: "Location:")
         let places = NSStackView(views: [placeLabel, place])
+        version.target = self
+        version.action = #selector(versionChosen)
+        version.setAccessibilityLabel("System version")
+        version.setContentCompressionResistancePriority(.required, for: .horizontal)
         source.target = self
         source.action = #selector(sourceChosen)
         source.setAccessibilityLabel("Firmware")
@@ -787,7 +813,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         (source.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
         let sourceLabel = NSTextField(labelWithString: "Firmware:")
         sourceLabel.alignment = .right
-        let sources = NSStackView(views: [sourceLabel, source])
+        let sources = NSStackView(views: [sourceLabel, version, source])
         fillSource()
         nameLabel.alignment = .right
         placeLabel.alignment = .right
@@ -796,7 +822,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         let create = NSButton(title: "Create", target: self, action: #selector(create))
         create.keyEquivalent = "\r"
         let buttons = NSStackView(views: [NSView(), cancel, create])
-        let column = NSStackView(views: [title, list, note, name, places, sources, buttons])
+        let column = NSStackView(views: [headingRow, scroll, note, name, places, sources, buttons])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 14
@@ -815,7 +841,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
             label.widthAnchor.constraint(equalTo: sourceLabel.widthAnchor).isActive = true
         }
         sourceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for view in [list, note, name, places, sources, buttons] {
+        for view in [headingRow, scroll, note, name, places, sources, buttons] {
             view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -40).isActive = true
         }
         window.initialFirstResponder = nameField
@@ -828,13 +854,43 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         }
     }
 
+    @objc private func showExperimental() {
+        for (device, row) in rows {
+            row.isHidden = device.experimental != nil && experimental.state != .on
+        }
+        let base = DeviceModel.named(model.identifier) ?? .first
+        choose(experimental.state == .off && base.experimental != nil ? .first : base)
+    }
+
     private func choose(_ model: DeviceModel) {
         guard model.unavailable == nil else { return }
-        if self.model != model { firmware = nil }  // the file is one model's
-        self.model = model
-        for (each, row) in rows { row.selected = each == model }
+        let choices = model.releases.filter { $0.experimental == nil || experimental.state == .on }
+        version.removeAllItems()
+        for choice in choices {
+            let title = "\(choice.os) \(choice.system.version)" + (choice.experimental != nil ? " (Experimental)" : "")
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.representedObject = choice
+            version.menu?.addItem(item)
+        }
+        version.isHidden = choices.count < 2
+        if !choices.contains(self.model) {
+            self.model = model
+            firmware = nil
+        }
+        version.selectItem(at: choices.firstIndex(of: self.model) ?? 0)
+        for (each, row) in rows {
+            row.selected = each.identifier == model.identifier
+            row.showFirmware(row.selected ? self.model : each)
+        }
         fillSource()
         if !nameEdited { nameField.stringValue = store.freeName(for: model) }
+    }
+
+    @objc private func versionChosen() {
+        guard let choice = version.selectedItem?.representedObject as? DeviceModel, choice != model else { return }
+        model = choice
+        rows.first { $0.key.identifier == choice.identifier }?.value.showFirmware(choice)
+        firmware = nil  // A local IPSW belongs to one specific build.
     }
 
     func controlTextDidChange(_ obj: Notification) { nameEdited = true }
@@ -848,8 +904,9 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         source.addItem(withTitle: "Choose File…")
         source.selectItem(at: firmware == nil ? 0 : 1)
         source.toolTip = firmware?.path
-        note.stringValue = firmware == nil ? model.firstStart
+        let details = firmware == nil ? model.firstStart
             : "Installs from this file on its first start and needs about \(model.download.diskGB) GB of disk. The file stays as it is."
+        note.stringValue = [model.experimental, details].compactMap { $0 }.joined(separator: " ")
     }
 
     @objc private func sourceChosen() {
@@ -880,6 +937,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
 private final class ModelRow: NSBox {
     private let chosen: () -> Void
     private let icon: NSImageView
+    private let detail = NSTextField(labelWithString: "")
     private let available: Bool
 
     var selected = false {
@@ -907,9 +965,7 @@ private final class ModelRow: NSBox {
         let name = NSTextField(labelWithString: model.title)
         name.font = .systemFont(ofSize: 13, weight: .semibold)
         name.textColor = available ? .labelColor : .tertiaryLabelColor
-        let facts = [model.detail, "\(model.system.name) \(model.system.version)",
-                     "first start downloads about \(model.download.downloadGB) GB"].compactMap { $0 }
-        let detail = NSTextField(labelWithString: reason ?? facts.joined(separator: " · "))
+        showFirmware(model)
         detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
         detail.lineBreakMode = .byTruncatingTail
@@ -931,13 +987,19 @@ private final class ModelRow: NSBox {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(model.title)
-        setAccessibilityHelp(detail.stringValue)
         setAccessibilityEnabled(available)
         toolTip = reason
         selected = false
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func showFirmware(_ model: DeviceModel) {
+        let facts = [model.detail, "\(model.os) \(model.system.version)", model.experimental != nil ? "Experimental" : nil,
+                     "first start downloads about \(model.download.downloadGB) GB"].compactMap { $0 }
+        detail.stringValue = model.unavailable ?? facts.joined(separator: " · ")
+        setAccessibilityHelp(detail.stringValue)
+    }
 
     override func mouseDown(with event: NSEvent) { if available { chosen() } }
     override func accessibilityPerformPress() -> Bool {

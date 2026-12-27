@@ -20,6 +20,8 @@ deletes the built-in system and user data after confirmation. Linux output is in
 | `CARRYSEED_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
 | `CARRYSEED_AUTOSTART` | unset | `1`: start iOS at launch instead of waiting for the Start iOS button |
 | `CARRYSEED_DATA_DIR` | `~/Library/Application Support/Carryseed` | the folder of the data disk (`data.img`) and the GPU caches: a test's own iOS |
+| `CARRYSEED_DEVICE` | `iPhone14,7` | model identifier for `CARRYSEED_DATA_DIR` |
+| `CARRYSEED_BUILD` | model default | firmware build for `CARRYSEED_DATA_DIR`, e.g. `23G90` for iOS 26.6.2 |
 
 While waiting for the first frame, Carryseed polls `/api/setup` once a second. On first run it shows
 the iPhone firmware download, preparation and first boot.
