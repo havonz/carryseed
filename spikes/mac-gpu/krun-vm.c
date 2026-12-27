@@ -10,9 +10,11 @@
 // which libkrun joins to SOCKETS-DIR/gpu.sock; the service's ports (27042 panel ... 27046 camera)
 // and 27044 (shutdown) are SOCKETS-DIR/PORT.sock, which the Mac side connects to, as to the
 // Virtualization.framework VM's vsock. With CARRYSEED_GVPROXY=PATH, gvproxy (gvisor-tap-vsock,
-// podman's network on macOS) gives the guest a NAT network: virtio-net over SOCKETS-DIR/net.sock. The VM's console goes to CONSOLE (SOCKETS-DIR/console.log).
+// podman's network on macOS) gives the guest a NAT network. CARRYSEED_BRIDGE_SOCKET instead
+// connects virtio-net to a bridged socket_vmnet service. The VM's console goes to CONSOLE.
 // On vsock port 5556 (SOCKETS-DIR/decode.sock) the Mac decodes LZRaven blocks for the guest's
 // fwprep, which installs the Apple TV from an OTA update (tools/fwprep/lzraven_linux.go).
+#include <CommonCrypto/CommonDigest.h>
 #include <compression.h>
 #include <Availability.h>
 #if __MAC_OS_X_VERSION_MAX_ALLOWED < 270000
@@ -264,7 +266,9 @@ int main(int argc, char** argv) {
   char net_sock[1024];
   snprintf(net_sock, sizeof net_sock, "%s/net.sock", dir);
   const char* gvproxy = getenv("CARRYSEED_GVPROXY");
-  if (gvproxy && *gvproxy) {
+  const char* bridge = getenv("CARRYSEED_BRIDGE_SOCKET");
+  if (bridge && !*bridge) bridge = NULL;
+  if (!bridge && gvproxy && *gvproxy) {
     char listen[1100];
     snprintf(listen, sizeof listen, "unixgram://%s", net_sock);
     unlink(net_sock);
@@ -369,6 +373,20 @@ int main(int argc, char** argv) {
   // are made from it, fwprep registry -unit), as carryseed.unit=.
   const char* unit = getenv("CARRYSEED_UNIT");
   if (unit && strspn(unit, "0123456789ABCDEF-") != strlen(unit)) unit = NULL;
+  uint8_t mac[6] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
+  if (bridge) {
+    const char* id = getenv("CARRYSEED_BRIDGE_ID");
+    if (!id || !*id) id = unit;
+    if (!id || !*id || strlen(id) > 128 || strlen(bridge) >= sizeof(((struct sockaddr_un*)0)->sun_path)) {
+      fprintf(stderr, "krun-vm: invalid bridge settings\n");
+      return 1;
+    }
+    // Moving a disk or editing its UDID should not change the DHCP identity.
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(id, (CC_LONG)strlen(id), digest);
+    memcpy(mac, digest, sizeof mac);
+    mac[0] = (mac[0] & 0xfc) | 0x02;
+  }
   char ecid_arg[40] = "";
   const char* ecid = getenv("CARRYSEED_ECID");
   if (ecid && *ecid) {
@@ -382,8 +400,8 @@ int main(int argc, char** argv) {
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
-                    refresh, firmware_arg, ecid_arg,
+                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
+                    refresh, firmware_arg, ecid_arg, bridge ? " carryseed.bridged=1" : "",
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
                     packages && *packages ? " carryseed.packages=" : "", packages && *packages ? packages : "",
                     device && *device ? " carryseed.device=" : "", device && *device ? device : "",
@@ -399,8 +417,11 @@ int main(int argc, char** argv) {
   CALL(krun_add_disk2, ctx, "root", rootfs, 0 /* KRUN_DISK_FORMAT_RAW */, true);
   CALL(krun_add_disk2, ctx, "data", data, 0, false);
   if (*firmware_arg) CALL(krun_add_disk2, ctx, "firmware", firmware, 0, true);
-  if (net) {
-    uint8_t mac[6] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
+  if (bridge) {
+    // socket_vmnet uses length-prefixed Ethernet frames. The guest must
+    // compute checksums and segment packets before they reach the physical LAN.
+    CALL(krun_add_net_unixstream, ctx, bridge, -1, mac, 0u, 0u);
+  } else if (net) {
     const uint32_t features = 1u << 0 | 1u << 1 | 1u << 7 | 1u << 10 | 1u << 11 | 1u << 14;  // COMPAT_NET_FEATURES
     CALL(krun_add_net_unixgram, ctx, net_sock, -1, mac, features, 1u /* NET_FLAG_VFKIT */);
   }

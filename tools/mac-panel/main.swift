@@ -5888,6 +5888,58 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         presentSettings(controller, activate: false)
     }
 
+    @objc func showBridgeServices(_ sender: Any?) {
+        do {
+            let installed = try NetworkBridge.installedServices()
+            let alert = NSAlert()
+            guard !installed.isEmpty else {
+                alert.messageText = "No shared bridge services installed"
+                alert.informativeText = "Choose Bridged in a device’s network settings to set one up."
+                alert.runModal()
+                return
+            }
+            let interfaces = NetworkBridge.interfaces()
+            let picker = NSPopUpButton()
+            picker.setAccessibilityLabel("Bridge service")
+            for service in installed {
+                let name = service.interface
+                var title = interfaces.first { $0.name == name }?.title ?? name
+                if installed.contains(where: { $0.interface == name && $0.label != service.label }) {
+                    title += service.legacy ? " (Legacy)" : " (Per-interface)"
+                }
+                // A popup drops duplicate titles. Keep each menu index paired
+                // with the service the user selected even on older installations.
+                var unique = title
+                var number = 1
+                while picker.item(withTitle: unique) != nil {
+                    number += 1
+                    unique = "\(title) \(number)"
+                }
+                picker.addItem(withTitle: unique)
+            }
+            if let name = sender as? String, let index = installed.firstIndex(where: { $0.interface == name }) {
+                picker.selectItem(at: index)
+            }
+            picker.frame = NSRect(x: 0, y: 0, width: 284, height: picker.fittingSize.height)
+            alert.messageText = "Uninstall a shared bridge service?"
+            alert.informativeText = "Stop all devices using this bridge first. Their network settings will stay the same. Carryseed can set up the bridge again when needed."
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Uninstall").hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn,
+                  installed.indices.contains(picker.indexOfSelectedItem) else { return }
+            let service = installed[picker.indexOfSelectedItem]
+            try NetworkBridge.uninstall(service)
+            let done = NSAlert()
+            done.messageText = "Bridge service uninstalled on \(service.interface)"
+            done.runModal()
+        } catch CocoaError.userCancelled {
+            return
+        } catch {
+            NSApp.presentError(error)
+        }
+    }
+
     @objc func showSettings() {
         if NSApp.keyWindow === settings?.window, settings != nil { return }
         presentSettings(keyDevice, activate: true)
@@ -5998,6 +6050,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        app.addItem(withTitle: "Bridge Services…", action: #selector(showBridgeServices(_:)), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Carryseed", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)),

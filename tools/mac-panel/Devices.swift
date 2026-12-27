@@ -453,6 +453,17 @@ final class DeviceStore {
         try device.save(values)
     }
 
+    func setNetwork(interface: String?, for device: Device) throws {
+        let lock = try Device.lock(device.storage)
+        defer { try? lock.close() }
+        let diskLock = try Device.lockDisk(device.storage)
+        defer { try? diskLock?.close() }
+        var values = device.values
+        values["bridgeInterface"] = interface
+        values["bridgeTCP"] = nil
+        try device.save(values)
+    }
+
     func delete(_ device: Device) throws {
         // Storage that is away stays where it is: only what Carryseed knows of the device goes.
         if device.connected {

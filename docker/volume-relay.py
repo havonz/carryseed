@@ -7,6 +7,7 @@ volume-relay.py SOCKET PORT: each connection to TCP PORT is joined to the Unix s
 changes, the latest one first). The app sets the level of the sound it plays to it, so the
 volume buttons and Control Center's slider are heard. The link is ikernel's only when it is
 up, so a connection made before is closed and the app tries again."""
+import os
 import socket
 import sys
 import threading
@@ -50,7 +51,7 @@ def main():
     path, port = sys.argv[1], int(sys.argv[2])
     ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    ls.bind(("0.0.0.0", port))
+    ls.bind((os.environ.get("IDROID_PANEL_BIND", "0.0.0.0"), port))
     ls.listen(4)
     while True:
         client, _ = ls.accept()

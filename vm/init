@@ -70,6 +70,11 @@ shutdown() {
 # EXIT also covers failures during early boot.
 trap shutdown EXIT TERM INT "$power_signal"
 mount -t proc proc /proc
+# The Mac reaches the app's control services over vsock and loopback. A
+# bridged guest must never publish them on the physical network.
+if grep -Eq '(^| )carryseed\.bridged=1( |$)' /proc/cmdline; then
+    export IDROID_PANEL_BIND=127.0.0.1 IDROID_BRIDGED=1
+fi
 device=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^carryseed\.device=//p')
 # Which models there are is the model table's to say (tools/fwprep/devices.json, which
 # docker/entrypoint.sh asks, and stops at a model it has not): a name here only has to look
@@ -126,9 +131,19 @@ ip link set lo up
 # libkrun without a network proxy has no eth0: iOS then runs offline.
 network=
 if [ -e /sys/class/net/eth0 ]; then
+    # The LAN policy is IPv4 only. Keep IPv6 on loopback for iOS itself.
+    if [ "${IDROID_BRIDGED:-0}" = 1 ] && [ -e /proc/sys/net/ipv6/conf/eth0/disable_ipv6 ]; then
+        echo 1 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6
+    fi
     ip link set eth0 up
     # Beside the disk's check; the service starts once both are done.
-    busybox udhcpc -i eth0 -q -n -s /sbin/carryseed-dhcp &
+    # A router lease must be renewed. udhcpc backgrounds itself after the
+    # first lease, so the existing wait still covers the initial configuration.
+    if [ "${IDROID_BRIDGED:-0}" = 1 ]; then
+        busybox udhcpc -i eth0 -n -t 6 -s /sbin/carryseed-dhcp &
+    else
+        busybox udhcpc -i eth0 -q -n -s /sbin/carryseed-dhcp &
+    fi
     network=$!
 else
     log "No network device"
@@ -162,7 +177,7 @@ mount -t ext4 /dev/vdb /data
 # iOS reads its shared cache and frameworks by page faults all over large files. 1 MiB of
 # read-ahead (128 KiB by default) halves the requests that takes, at boot and when apps open.
 echo 1024 > /sys/block/vdb/queue/read_ahead_kb
-[ -z "$network" ] || wait "$network"
+[ -z "$network" ] || wait "$network" || { log "No DHCP lease on eth0"; exit 1; }
 [ -z "$gpu_host" ] || export IDROID_GPU_HOST="$gpu_host"
 [ -z "$kernel_args" ] || export IDROID_ARGS="$kernel_args"
 [ -z "$packages" ] || export IDROID_PACKAGES="$packages"

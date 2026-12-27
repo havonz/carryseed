@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -1225,16 +1226,18 @@ Sys bind_socket(int fd, Address& addr) {
   return Sys::fail(d::err(error));
 }
 
-// Listening sockets take connections from inside the device only. The firmware's launchd
-// listens for lockdownd (62078) and remote pairing on every interface; on the Android device
-// that would put them on its Wi-Fi. Bound to the loopback interface where the host allows it
-// (unprivileged since Linux 5.7), so that nothing from outside is even queued; accept_socket
-// turns away what arrives where it does not.
+// Only the VM's boot mode can opt in to LAN listeners. In bridged mode the
+// guest's bind address already determines which interfaces can reach it.
+const bool kBridged = [] {
+  const char* mode = getenv("IDROID_BRIDGED");
+  return mode && !strcmp(mode, "1");
+}();
+
 Sys listen_socket(int fd, int backlog) {
   int domain = 0;
   socklen_t len = sizeof domain;
-  if (!getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) && (domain == AF_INET || domain == AF_INET6) &&
-      setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3) != 0)
+  if (!kBridged && !getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) &&
+      (domain == AF_INET || domain == AF_INET6) && setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3) != 0)
     ILOG(kMissing, "listen fd %d: not bound to the loopback interface (%s)", fd, strerror(errno));
   return host(listen(fd, backlog));
 }
@@ -1246,13 +1249,14 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
   Address peer;
   int conn = accept(fd, peer.ptr(), &peer.len);
   if (conn < 0) return Sys::fail(d::err(errno));
-  // Through the loopback interface everything is the device's own, whatever address it used.
-  char dev[16] = {};
-  socklen_t dev_len = sizeof dev;
-  bool local = !getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dev_len) && !strcmp(dev, "lo");
-  if (!local && !loopback(peer.storage)) {
-    close(conn);
-    return Sys::fail(d::err(ECONNABORTED));
+  if ((!kBridged || wifi::offline()) && !loopback(peer.storage)) {
+    // The device can also reach its own LAN address through loopback.
+    char dev[16] = {};
+    socklen_t dev_len = sizeof dev;
+    if (getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dev_len) || strcmp(dev, "lo")) {
+      close(conn);
+      return Sys::fail(d::err(ECONNABORTED));
+    }
   }
   set_inert_ctl(conn, false);
   // Darwin's new socket has the listener's O_NONBLOCK; Linux's starts without.

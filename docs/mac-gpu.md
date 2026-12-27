@@ -152,11 +152,16 @@ kernel puts them: no NUMA node. ikernel dials `vsock:2:5555`, which libkrun join
 socket (the same stream and pages as `tcp:`); the service's ports and 27044 (shutdown) are
 Unix sockets beside it, reached as Virtualization.framework's vsock is, through the guest's
 vsock relay. The process that runs libkrun must ignore SIGPIPE: a write to a socket the Mac side
-closed otherwise ends the VM. The network is gvproxy's NAT (gvisor-tap-vsock, Apache-2.0, as
+closed otherwise ends the VM. The default network is gvproxy's NAT (gvisor-tap-vsock, Apache-2.0, as
 podman uses on macOS): with `CARRYSEED_GVPROXY=PATH`, `krun-vm` starts `gvproxy -listen-vfkit
 unixgram://SOCK -ssh-port -1` and adds a virtio-net device over it (`krun_add_net_unixgram`,
-`NET_FLAG_VFKIT`); the guest's DHCP gets 192.168.127.2. Without it `vm/init` runs with no
-network device.
+`NET_FLAG_VFKIT`); the guest's DHCP gets 192.168.127.2.
+With `CARRYSEED_BRIDGE_SOCKET`, `krun-vm` instead uses `krun_add_net_unixstream`
+without checksum or segmentation offload. The device UUID (`CARRYSEED_BRIDGE_ID`)
+gives each guest a stable locally administered MAC address. In [bridged mode](vm.md#bridged-networking)
+`vm/init` keeps the DHCP client running for renewals and binds the control services
+to loopback. iOS listeners use their own bind addresses. With neither network
+backend the VM runs offline.
 For debugging, `CARRYSEED_KERNEL_ARGS` gives ikernel more arguments, separated by commas
 (`--log,trap,--only,GLCheck,--guest-env,OS_ACTIVITY_DT_MODE=1`): `krun-vm` puts them on the
 kernel command line as `carryseed.args=`, and `vm/init` hands them to the entrypoint as

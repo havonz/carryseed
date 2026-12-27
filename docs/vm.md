@@ -44,9 +44,10 @@ the device could load an HTTPS page.
 
 The release-based build checks the upstream app's signature and build number and updates
 the installation tools in a copy of its Linux image. By default the original `ikernel`
-runs iOS 18 and 27. Its Darwin release remains 27.2.0. A locally compiled kernel
+runs iOS 18 and 27 on NAT. Its Darwin release remains 27.2.0. A locally compiled kernel
 supplies the older loader ABI on iOS 16 and 17 and the IOKit property key lookup
-that MobileGestalt uses to read chip identifiers on iOS 26.
+that MobileGestalt uses to read chip identifiers on iOS 26. Bridged devices use
+the locally compiled kernel to honor each socket's bind address on all versions.
 
 To use this checkout's `ikernel` on **all** devices, including the multithreaded
 `execve` fix on iOS 27, build the local variant in its own output directory.
@@ -71,6 +72,36 @@ in its main library and 23G90 in libraries from standalone iOS 26 builds.
 The device list includes both. Disks stay in their original directories.
 Quit the old application before starting the same device in the new one.
 The previous build-time `CARRYSEED_IOS` switch is no longer needed.
+
+## Bridged networking
+
+The default NAT needs no setup. [Network…](user-guide.md#network) lists the
+interfaces macOS allows for bridging. On save and on start, Carryseed looks
+for a working `socket_vmnet` bridge on the selected interface. It checks for
+a compatible legacy service first, then a per-interface service. Independently
+configured bridges can also provide connectivity without being managed by Carryseed.
+
+The build downloads the [upstream arm64 release](https://github.com/lima-vm/socket_vmnet/releases/tag/v1.2.2)
+to `work/socket_vmnet/`, verifies the archive and packages the executable and its
+Apache-2.0 license. The installer verifies the staged helper against the digest
+of the bundled build before registering it. Setup needs no extra download.
+
+If the interface has no working bridge, Carryseed asks for administrator
+approval to restart a matching job or install a per-interface launch daemon.
+For example, the daemon for `en0` uses the label `dev.carryseed.bridge.en0`.
+Changing interfaces leaves running services on other interfaces alone.
+The service runs as root and makes its socket available to local members of
+`staff`. Use it only on a trusted Mac and network. A switch back to NAT leaves
+the service available for other devices. Check `vm.log` for a DHCP lease and
+verify that the LAN allows broadcasts and traffic between clients.
+
+[Carryseed > Bridge Services…](user-guide.md#network) lists managed bridges even
+when the adapter is disconnected. A VM holds a shared lock on the service
+manifest while running. Removal requires administrator approval, an exclusive
+lock and a check for connected clients, including older versions without locks.
+Only after the selected job stops does the uninstaller remove its socket,
+helper, manifest and any legacy service logs. Device settings and other
+services stay in place.
 
 ## Build from the repository root
 
@@ -137,8 +168,9 @@ VM's NAT address: macOS Local Network privacy refuses that without a prompt.)
 On quit the app connects to a guest-only vsock listener on 27044 to signal PID 1 directly.
 vsock port 27048 is the one for forwards (`carryseed forward`): the app listens on a port of
 the Mac's loopback, and each connection there names a TCP port to `vm/vsock-relay`, which
-connects it to that port at 127.0.0.1 in the VM. ikernel keeps iOS's listening sockets on the
-VM's loopback interface, so this is the only way in to them.
+connects it to that port at 127.0.0.1 in the VM. This works in both network modes.
+On a [bridged device](user-guide.md#network), clients can also connect directly to
+services listening on the LAN interface. Carryseed's control links stay on loopback.
 After 15 seconds it ends krun-vm if needed. Check the log for failed mounts or missing poweroff messages.
 
 ## Kernel source and redistribution

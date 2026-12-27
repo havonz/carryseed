@@ -25,8 +25,8 @@ docker run --rm --platform linux/arm64 -e CARRYSEED_IKERNEL="${CARRYSEED_IKERNEL
     strip /tmp/build/ikernel
     ./with-apfs.sh test ./...
     CGO_ENABLED=1 ./with-apfs.sh build -trimpath -ldflags="-s -w" -o /tmp/fwprep .
-    # The release profile uses the local kernel for the older loader and
-    # iOS 26 IOKit. The local profile uses it for every device.
+    # The release profile needs the local kernel for the older loader,
+    # iOS 26 IOKit and bridged networking. The local profile always uses it.
     if [ "$CARRYSEED_IKERNEL" = local ]; then
         destination=/usr/local/bin/ikernel
         echo "rm $destination" > /tmp/commands
@@ -60,6 +60,10 @@ rm /opt/idroid/docker/devices.py
 write /scripts/devices.py /opt/idroid/docker/devices.py
 set_inode_field /opt/idroid/docker/devices.py mode 0100644
 dump /usr/sbin/carryseed-init /tmp/guest-init
+rm /opt/idroid/docker/volume-relay.py
+write /scripts/volume-relay.py /opt/idroid/docker/volume-relay.py
+set_inode_field /opt/idroid/docker/volume-relay.py mode 0100644
+dump /opt/idroid/docker/volume-relay.py /tmp/guest-volume-relay.py
 dump /opt/idroid/docker/devices.py /tmp/guest-models.py
 rm /usr/local/bin/fwprep
 write /tmp/fwprep /usr/local/bin/fwprep
@@ -79,6 +83,7 @@ EOF
     cmp /scripts/entrypoint.sh /tmp/guest-entrypoint
     cmp /legacy/reims-graphics /tmp/driver
     cmp /vm-src/init /tmp/guest-init
+    cmp /scripts/volume-relay.py /tmp/guest-volume-relay.py
     cmp /scripts/devices.py /tmp/guest-models.py
     if [ "$CARRYSEED_IKERNEL" = release ]; then
         debugfs -R "dump /usr/local/bin/ikernel /tmp/kernel" /images/rootfs.img

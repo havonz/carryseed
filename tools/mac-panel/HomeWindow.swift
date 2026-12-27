@@ -13,6 +13,7 @@ protocol HomeWindowDelegate: AnyObject {
     func openDevice(_ device: Device)
     func stopDevice(_ device: Device)
     func showSnapshots(of device: Device)
+    func showBridgeServices(_ sender: Any?)
     func state(of device: Device) -> String
     func devicesChanged()
     func devicesFocused()
@@ -48,6 +49,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     private let cpuText = NSTextField(labelWithString: "")
     private let memoryText = NSTextField(labelWithString: "")
     private lazy var editUDID = button("UDID…", #selector(editDeviceUDID(_:)))
+    private lazy var network = button("Network…", #selector(editNetwork(_:)))
     private lazy var rename = button("Rename…", #selector(renameSelected))
     private lazy var duplicate = button("Duplicate", #selector(duplicateSelected))
     private lazy var move = button("Move…", #selector(moveSelected))
@@ -211,10 +213,11 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
             stepper.setAccessibilityLabel(stepper === cpu ? "CPUs" : "Memory in MiB")
         }
         editUDID.controlSize = .small
-        let resources = NSStackView(views: [memoryText, memory, cpuText, cpu, editUDID])
+        network.controlSize = .small
+        let resources = NSStackView(views: [memoryText, memory, cpuText, cpu, editUDID, network])
         resources.setHuggingPriority(.required, for: .horizontal)
-        resources.setCustomSpacing(20, after: memory)
-        resources.setCustomSpacing(16, after: cpu)
+        resources.setCustomSpacing(12, after: memory)
+        resources.setCustomSpacing(12, after: cpu)
         let note = label("Changes apply at the next start.", size: 11, color: .tertiaryLabelColor)
 
         let more = NSStackView(views: [rename, duplicate, move, reveal, delete])
@@ -385,7 +388,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         (status.superview as? NSStackView)?.setCustomSpacing(device.external ? 2 : 10, after: status)
         place.stringValue = (device.storage.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
         place.toolTip = device.storage.path
-        status.stringValue = line
+        let mode = device.string(forKey: "bridgeInterface").map { "Bridged (\($0))" } ?? "NAT"
+        status.stringValue = line + " · " + mode
         status.textColor = color == .tertiaryLabelColor ? .secondaryLabelColor : color
         let stopped = state == "Stopped"
         primary.title = stopped ? "Start" : state == "Stopping" ? "Stopping…" : "Show Window"
@@ -401,6 +405,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         editUDID.isHidden = device.model.family != .phone
         editUDID.isEnabled = stopped && device.connected && !device.moving
         editUDID.toolTip = stopped ? nil : "Stop the iPhone to change its UDID."
+        network.isEnabled = stopped && device.connected && !device.moving
+        network.toolTip = stopped ? nil : "Stop the device to change its network."
         move.isEnabled = stopped && device.connected && !device.moving
         delete.isEnabled = stopped && !device.moving
         cpu.integerValue = device.cpu
@@ -452,6 +458,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
             addItem("Edit UDID…", symbol: "number", action: #selector(editDeviceUDID(_:)),
                     enabled: stopped && device.connected && !device.moving)
         }
+        addItem("Network…", symbol: "network", action: #selector(editNetwork(_:)),
+                enabled: stopped && device.connected && !device.moving)
         addItem("Duplicate", symbol: "plus.square.on.square", action: #selector(contextDuplicate(_:)),
             enabled: stopped && device.installed && !device.moving)
         addItem("Move…", symbol: "folder", action: #selector(contextMove(_:)),
@@ -598,6 +606,58 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
             } catch {
                 alert.informativeText = error.localizedDescription
                 field.selectText(nil)
+            }
+        }
+    }
+
+    @objc private func editNetwork(_ sender: Any) {
+        guard let device = ((sender as? NSMenuItem)?.representedObject as? Device) ?? selected else { return }
+        let alert = NSAlert()
+        alert.messageText = "Network for \(device.name)"
+        let bridges = NetworkBridge.interfaces()
+        let current = device.string(forKey: "bridgeInterface")
+        let mode = NSPopUpButton()
+        mode.setAccessibilityLabel("Network mode")
+        mode.autoenablesItems = false
+        mode.addItem(withTitle: "Shared (NAT)")
+        for bridge in bridges {
+            mode.addItem(withTitle: "Bridged (\(bridge.title))")
+            mode.lastItem?.representedObject = bridge.name
+            if current == bridge.name { mode.select(mode.lastItem) }
+        }
+        if let current, !bridges.contains(where: { $0.name == current }) {
+            mode.addItem(withTitle: "Bridged (\(current), unavailable)")
+            mode.lastItem?.representedObject = current
+            mode.select(mode.lastItem)
+        }
+        alert.informativeText = bridges.isEmpty
+            ? "No network on this Mac currently supports bridging. Connect to Wi-Fi or Ethernet and try again."
+            : "Bridged devices get their own address from your router. Other devices on the network can connect to their services. Use bridging only on trusted networks."
+        mode.frame = NSRect(x: 0, y: 0, width: 284, height: mode.fittingSize.height)
+        alert.accessoryView = mode
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Bridge Services…")
+        while true {
+            let response = alert.runModal()
+            if response == .alertThirdButtonReturn {
+                delegate.showBridgeServices(mode.selectedItem?.representedObject)
+                return
+            }
+            guard response == .alertFirstButtonReturn else { return }
+            guard delegate.state(of: device) == "Stopped", device.connected, !device.moving else { return }
+            do {
+                let interface = mode.selectedItem?.representedObject as? String
+                if let interface { _ = try NetworkBridge.connection(for: interface) }
+                guard delegate.state(of: device) == "Stopped", device.connected, !device.moving else { return }
+                try store.setNetwork(interface: interface, for: device)
+                delegate.devicesChanged()
+                refreshStates()
+                return
+            } catch CocoaError.userCancelled {
+                continue
+            } catch {
+                alert.informativeText = error.localizedDescription
             }
         }
     }

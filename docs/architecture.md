@@ -248,9 +248,9 @@ sockets and network:
   reports the CoreWiFi XPC service as disabled even though the firmware enables
   it. At the next boot, `fwprep job` restores `CoreWiFi/UnifiedAPI` for `wifid`
   alone. Applying this override to all processes changes unrelated app features.
-- Listening sockets accept connections from the device itself only (loopback), so firmware
-  services that bind every interface (`lockdownd`, remote pairing) are not exposed
-  outside the VM.
+- NAT confines guest TCP listeners to loopback. In [bridged mode](vm.md#bridged-networking),
+  ikernel respects the socket's bind address. This includes iOS services started
+  by launchd. Carryseed binds its own management links to loopback separately.
 - A UDP socket bound to `127.0.0.1` at a port below 1024 is a local datagram socket in the boot's shared memory directory (`udp<port>`, beside
   the root or under `--scratch`), so nothing outside the system reaches it, as nothing
   outside an iPhone reaches its `127.0.0.1`. A UDP socket that sends or connects to such a

@@ -25,10 +25,9 @@ if ! MODEL="$(python3 -I /opt/idroid/docker/devices.py shell "$DEVICE")"; then
 fi
 eval "$MODEL"
 
-# A release-based VM keeps the stock kernel where neither the older loader
-# ABI nor the IOKit property list used by iOS 26 is needed.
+# The stock kernel lacks the older loader ABI and the bridged listener policy.
 IKERNEL=/usr/local/bin/ikernel
-if [ "${MODEL_LOCAL_KERNEL:-false}" = true ] && [ -x /opt/idroid/legacy/ikernel ]; then
+if { [ "${MODEL_LOCAL_KERNEL:-false}" = true ] || [ "${IDROID_BRIDGED:-0}" = 1 ]; } && [ -x /opt/idroid/legacy/ikernel ]; then
   IKERNEL=/opt/idroid/legacy/ikernel
 fi
 
@@ -81,7 +80,7 @@ if [ "$WEB_PORT" != "0" ]; then
     --battery-socket "$DATA/battery.sock" --battery-state "$DATA/battery.json" \
     --panel-host 127.0.0.1 \
     --panel-port "$PANEL_PORT" \
-    --listen-host 0.0.0.0 \
+    --listen-host "${IDROID_PANEL_BIND:-0.0.0.0}" \
     --listen-port "$WEB_PORT" &
 fi
 

@@ -418,6 +418,7 @@ final class GuestVM: NSObject {
             return
         }
         do {
+            let network = try device.string(forKey: "bridgeInterface").map(NetworkBridge.connection(for:))
             try prepareDisk(reset: reset)
             try rotateLog()
             try prepareBridges()
@@ -425,10 +426,12 @@ final class GuestVM: NSObject {
             gpu = boot
             report("Starting")
             Task {
+                defer { try? network?.lock?.close() }
                 let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk,
                                             firmware: device.hasFirmwareFile ? device.firmwareFile : nil, log: log,
                                             cpu: cpu, memory: memory, model: device.model, bridges: bridges,
                                             display: displaySocket, packages: packages,
+                                            bridge: network?.socket, deviceID: device.id,
                                             unit: device.string(forKey: Self.unitKey),
                                             udid: device.string(forKey: "udid")) { report("Running") }
                 gpu = nil
@@ -451,6 +454,9 @@ final class GuestVM: NSObject {
                 else { report("Stopped") }
                 callbacks.forEach { $0(true) }
             }
+        } catch CocoaError.userCancelled {
+            diskLock = nil
+            report("Stopped")
         } catch let error as NSError where error.domain == "Carryseed" && error.code == 4 && diskWaits < 30 {
             // The last VM is still writing its disk out (the app was opened again within
             // seconds of quitting, or the device restarted): it takes a few seconds, so wait
@@ -553,8 +559,9 @@ private final class GPUBoot {
     // krun-vm (spikes/mac-gpu/krun-vm.c): the guest's RAM in shared memory, gpu-host over it, and
     // libkrun's VM with every port a socket in `sockets`. gpu-host's output goes to its log.
     func run(bin: URL, resources: URL, disk: URL, firmware: URL?, log: URL, cpu: Int, memory: Int,
-             model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket, packages: String?, unit: String?,
-             udid: String?, ready: () -> Void) async -> String? {
+             model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket, packages: String?,
+             bridge: String?, deviceID: String, unit: String?, udid: String?,
+             ready: () -> Void) async -> String? {
         guard !stopRequested else { return nil }
         let home = disk.deletingLastPathComponent().appendingPathComponent("gpu")
         let hostLog = log.deletingLastPathComponent().appendingPathComponent("gpu-host.log")
@@ -569,8 +576,10 @@ private final class GPUBoot {
             var env = ProcessInfo.processInfo.environment
             env["HOME"] = home.path
             env["TMPDIR"] = home.path
-            // The guest's network: gvproxy's NAT (bundle-gpu.sh).
-            env["CARRYSEED_GVPROXY"] = bin.appendingPathComponent("gvproxy").path
+            // Each VM chooses its own network even when started by the same process.
+            env["CARRYSEED_GVPROXY"] = bridge == nil ? bin.appendingPathComponent("gvproxy").path : nil
+            env["CARRYSEED_BRIDGE_SOCKET"] = bridge
+            env["CARRYSEED_BRIDGE_ID"] = bridge == nil ? nil : deviceID
             // The screen straight from gpu-host's layer into the window (main.swift's HostDisplay).
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
             env["CARRYSEED_DEVICE"] = model.identifier

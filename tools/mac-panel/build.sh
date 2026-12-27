@@ -8,7 +8,33 @@ export MACOSX_DEPLOYMENT_TARGET
 mkdir -p "$output_dir"
 module_cache=$(mktemp -d "$source_dir/.module-cache.XXXXXXXX")
 trap 'rm -rf "$module_cache"' EXIT
+app="$bundle/Contents"
+# Keep the first bridge setup offline. Pin the upstream archive and then the
+# exact helper the installer will copy, including the release's code signature.
+version=1.2.2
+archive="$repo_dir/work/socket_vmnet/socket_vmnet-$version-arm64.tar.gz"
+digest=c7bf62308fbcfdc29bdfb8373c9b1951f7ac2396446e4390919796a94972e6dc
+mkdir -p "$(dirname "$archive")" "$app/Helpers" "$app/Resources/socket_vmnet"
+source_archive="$archive"
+if [ ! -f "$archive" ]; then
+    source_archive="$module_cache/socket_vmnet.tar.gz"
+    curl -fLsS --retry 3 -o "$source_archive" "https://github.com/lima-vm/socket_vmnet/releases/download/v$version/${archive##*/}"
+fi
+if [ "$(shasum -a 256 < "$source_archive" | cut -d ' ' -f 1)" != "$digest" ]; then
+    echo "Unexpected socket_vmnet archive. Remove $archive and retry." >&2
+    exit 1
+fi
+if [ "$source_archive" != "$archive" ]; then mv "$source_archive" "$archive"; fi
+tar -xzf "$archive" -C "$module_cache" ./opt/socket_vmnet/bin/socket_vmnet ./opt/socket_vmnet/share/doc/socket_vmnet/LICENSE
+helper="$app/Helpers/socket_vmnet"
+install -m 755 "$module_cache/opt/socket_vmnet/bin/socket_vmnet" "$helper"
+install -m 644 "$module_cache/opt/socket_vmnet/share/doc/socket_vmnet/LICENSE" "$app/Resources/socket_vmnet/LICENSE"
+if [ -n "${GPU_SIGN_IDENTITY:-}" ]; then
+    codesign --force --options runtime --timestamp --sign "$GPU_SIGN_IDENTITY" "$helper"
+fi
+printf 'let bridgeHelperDigest = "%s"\n' "$(shasum -a 256 < "$helper" | cut -d ' ' -f 1)" > "$module_cache/BridgeDigest.swift"
 swiftc -O "$source_dir/Profile.swift" -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" -framework AVFoundation -framework WebKit -module-cache-path "$module_cache" \
+    "$source_dir/NetworkBridge.swift" "$module_cache/BridgeDigest.swift" \
     "$source_dir/DeviceChrome.swift" "$source_dir/Models.swift" "$source_dir/Devices.swift" "$source_dir/Snapshots.swift" "$source_dir/SnapshotsWindow.swift" "$source_dir/HomeWindow.swift" \
     "$source_dir/DeviceFiles.swift" "$source_dir/FilesWindow.swift" \
     "$source_dir/GuestVM.swift" "$source_dir/MapPicker.swift" "$source_dir/MotionSensors.swift" "$source_dir/SeedView.swift" \
@@ -17,7 +43,6 @@ swiftc -O "$source_dir/Profile.swift" -target "arm64-apple-macos$MACOSX_DEPLOYME
 
 # The same binary as an application bundle, so that macOS gives it a name, a Dock icon
 # and an identity that accessibility tools can address: open build/mac-panel/Carryseed.app
-app="$bundle/Contents"
 mkdir -p "$app/MacOS"
 cp "$output_dir/mac-panel" "$app/MacOS/mac-panel"
 # The `carryseed` command, through which agents reach the app's device control service.

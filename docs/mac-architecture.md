@@ -12,12 +12,13 @@ them, read [How it works](how-it-works.md) first.
 | --- | --- | --- |
 | **Carryseed.app** | The window (screen, touch, keys), sound, installing `.ipa` files, Settings, first-run setup and updates | `tools/mac-panel/` (Swift) |
 | **krun-vm** | Starts the Linux VM with libkrun on Apple's Hypervisor framework. The VM's memory is shared memory that `gpu-host` maps too | `spikes/mac-gpu/krun-vm.c` |
-| **gvproxy** | The VM's network, through the Mac's (NAT) | gvisor-tap-vsock |
+| **gvproxy** | The default network, through the Mac's NAT | gvisor-tap-vsock |
+| **socket_vmnet** | Optional bridged networking using a Mac interface | [lima-vm/socket_vmnet](https://github.com/lima-vm/socket_vmnet) |
 | **gpu-host** | Runs iOS's Metal calls on the Mac's Metal and draws the screen into the window; video through VideoToolbox | `gpu/`, reims-vgpu with a Metal backend |
 | **data.img** | iOS's disk: the prepared firmware, iOS's data and `/var/jb`. A sparse file in `~/Library/Application Support/Carryseed/`, up to 64 GiB | |
 
 All of these ship inside Carryseed.app, together with the VM's Linux kernel and its root file
-system (Debian 12). Nothing else is installed.
+system (Debian 12). Only bridging can require installing a background service.
 
 ## In the VM
 
@@ -45,7 +46,8 @@ The app and the VM talk over vsock. The service's ports in the VM appear to the 
 | 27048 | Forwards (`carryseed forward`): a connection names a TCP port and becomes that port's at 127.0.0.1 in the VM |
 
 Metal calls go over their own vsock connection, from `ikernel` to `gpu-host`. The network goes
-through gvproxy (virtio-net).
+through virtio-net to gvproxy by default, or to a
+[bridged socket_vmnet service](vm.md#bridged-networking) on the Mac.
 
 ## From a click to the Home Screen
 

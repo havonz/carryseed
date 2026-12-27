@@ -64,7 +64,7 @@ starts them.
 The Carryseed window (**File > Devices** or **Window > Devices**, Shift-Command-2) lists your devices
 on the left: each one's name and whether it is running, stopped or not set up
 yet. Select one to see it on the right, with **Start** (or **Show Window** and
-**Stop** while it runs), its memory and CPUs, and **Rename**, **Duplicate**,
+**Stop** while it runs), its memory and CPUs, and **Network…**, **Rename**, **Duplicate**,
 **Show in Finder** and **Move to Trash**. Each device runs in a window of its
 own that shows only its screen. A right-click on a device in the list offers the
 same commands, and on the empty part of the list **New Device**.
@@ -154,6 +154,34 @@ stops that device.
 
 Each running iPhone uses its memory setting plus 2 GiB for graphics. If your
 Mac runs low on memory, stop an iPhone or lower its memory for the next start.
+
+### Network
+
+New devices and devices with no saved network choice use **Shared (NAT)**. To get
+a separate IPv4 address from your router, stop the device, click **Network…**,
+choose **Bridged** for your Wi-Fi or Ethernet connection, then click **Save**.
+If Carryseed asks to set up that network, click **Set Up** and approve the
+macOS administrator prompt. The [bridge service](vm.md#bridged-networking)
+comes with the app. Carryseed reuses a compatible bridge on the selected
+network. Cancelling setup leaves the previous choice unchanged.
+
+Start the device. Each copy inherits the network choice and gets a new MAC
+address. The router decides which IP to lease.
+
+Use bridging only on trusted networks. Apps and system services that listen on
+all interfaces or the device's LAN address can accept connections directly.
+Listeners on `127.0.0.1` stay local. To keep the device private, select
+**Shared (NAT)**.
+
+To remove a shared bridge, stop all devices using it. Choose
+**Carryseed > Bridge Services…** or click **Bridge Services…** in a device's
+**Network…** dialog. Select the network, click **Uninstall** and approve the
+administrator prompt. You can remove a service even after unplugging the adapter.
+If the list includes both a legacy service and a per-interface service for
+the same network, remove them separately.
+
+Uninstalling leaves each device's network choice intact. Choose **Shared (NAT)**
+before the next start if you no longer want the device to request bridge setup.
 
 ### Apple Watch
 
@@ -339,7 +367,7 @@ delete it.
 
 Snapshots lie beside the device's disk, on the same volume, and go with the device when you move
 it. They are no backup: if that volume is lost, so are they, and **Move to Trash** takes them
-with the device. The device's name, model, UDID, memory and CPUs do not go back with a snapshot.
+with the device. The device's name, model, UDID, network, memory and CPUs do not go back with a snapshot.
 
 An agent can use them too, before it tries something: `carryseed snapshot save`, `list`,
 `restore` and `delete` ([Let an agent operate a device](agents.md)). An agent cannot delete the

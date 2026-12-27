@@ -133,9 +133,10 @@ safe mode works too.
 
 ## Reach a port of the device from the Mac
 
-What listens on a TCP port in iOS (a package's SSH server, a file manager's share, a debug
-server) is not reachable from outside the device: Carryseed keeps every listening port of iOS on
-the device's own loopback. Since 0.10.2 `carryseed forward` joins a port of this Mac to one:
+By default Carryseed keeps iOS TCP listeners on the device's loopback. On a
+[bridged network](user-guide.md#network), a service listening on all interfaces
+or on the device's LAN address accepts connections directly.
+In either mode, `carryseed forward` connects a port of this Mac to the device.
 
 ```sh
 carryseed forward port=2223            # this Mac's 127.0.0.1:2223 is the device's port 2223
