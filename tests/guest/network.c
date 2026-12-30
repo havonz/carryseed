@@ -163,22 +163,63 @@ static int refused(void) {
   return bad;
 }
 
-// A dual-stack server binds IPv4 first, then IPv6 to the same port.
+// Compare both call orders with XNU. An IPv6 wildcard bound first claims
+// the IPv4 port as well. Binding IPv4 first leaves IPv6 available.
 static int paired_listeners(void) {
-  int v4 = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  int v6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
-  int yes = 1;
-  struct sockaddr_in a = {.sin_len = sizeof a, .sin_family = AF_INET};
-  struct sockaddr_in6 b = {.sin6_len = sizeof b, .sin6_family = AF_INET6};
-  socklen_t len = sizeof a;
-  int bad = v4 < 0 || v6 < 0 || setsockopt(v4, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) ||
-            setsockopt(v6, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) ||
-            bind(v4, (struct sockaddr*)&a, len) || listen(v4, 1) || getsockname(v4, (struct sockaddr*)&a, &len);
-  b.sin6_port = a.sin_port;
-  bad = bad || bind(v6, (struct sockaddr*)&b, sizeof b) || listen(v6, 1);
-  if (bad) perror("paired listeners");
-  if (v4 >= 0) close(v4);
-  if (v6 >= 0) close(v6);
+  for (int first6 = 0; first6 <= 1; ++first6) {
+    for (int reuse = 0; reuse <= 1; ++reuse) {
+      for (int early = 0; early <= 1; ++early) {
+        int v4 = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        int v6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        int first = first6 ? v6 : v4, second = first6 ? v4 : v6;
+        struct sockaddr_in a = {.sin_len = sizeof a, .sin_family = AF_INET};
+        struct sockaddr_in6 b = {.sin6_len = sizeof b, .sin6_family = AF_INET6};
+        struct sockaddr *addr4 = (struct sockaddr*)&a, *addr6 = (struct sockaddr*)&b;
+        struct sockaddr *one = first6 ? addr6 : addr4, *two = first6 ? addr4 : addr6;
+        socklen_t len = one->sa_len;
+        int bad = v4 < 0 || v6 < 0 ||
+                  setsockopt(v4, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse) ||
+                  setsockopt(v6, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse) ||
+                  bind(first, one, len) || getsockname(first, one, &len) || (early && listen(first, 1));
+        if (first6) a.sin_port = b.sin6_port;
+        else b.sin6_port = a.sin_port;
+        if (!bad) {
+          int rc = bind(second, two, two->sa_len);
+          if (first6) bad = rc != -1 || errno != EADDRINUSE;
+          else bad = rc || (!early && listen(first, 1)) || listen(second, 1);
+        }
+        int value = -1, yes = 1, copy = dup(v6);
+        len = sizeof value;
+        if (!bad) bad = copy < 0 || setsockopt(copy, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes) ||
+                        getsockopt(copy, IPPROTO_IPV6, IPV6_V6ONLY, &value, &len) || value ||
+                        getsockopt(v6, SOL_SOCKET, SO_REUSEADDR, &value, &len) || !!value != reuse;
+        if (copy >= 0) close(copy);
+        if (v4 >= 0) close(v4);
+        if (v6 >= 0) close(v6);
+        if (bad) {
+          printf("paired listeners failed: first6=%d reuse=%d early=%d\n", first6, reuse, early);
+          return 1;
+        }
+      }
+    }
+  }
+  // XNU does not copy the listener's V6ONLY option to the connected socket.
+  int server = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+  int client = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+  int yes = 1, value = -1;
+  struct sockaddr_in6 addr = {.sin6_len = sizeof addr, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
+  socklen_t len = sizeof addr;
+  int bad = server < 0 || client < 0 ||
+            setsockopt(server, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof yes) ||
+            bind(server, (struct sockaddr*)&addr, len) || getsockname(server, (struct sockaddr*)&addr, &len) ||
+            listen(server, 1) || connect(client, (struct sockaddr*)&addr, len);
+  int accepted = bad ? -1 : accept(server, NULL, NULL);
+  len = sizeof value;
+  bad |= accepted < 0 || getsockopt(server, IPPROTO_IPV6, IPV6_V6ONLY, &value, &len) || !value ||
+         getsockopt(accepted, IPPROTO_IPV6, IPV6_V6ONLY, &value, &len) || value;
+  if (accepted >= 0) close(accepted);
+  if (client >= 0) close(client);
+  if (server >= 0) close(server);
   return bad;
 }
 

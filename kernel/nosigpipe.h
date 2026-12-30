@@ -5,6 +5,13 @@
 #pragma once
 #include <signal.h>
 
+// Flags kept on the Linux open file description follow dup, fork and fileports.
+namespace idroid::socket_flags {
+enum : int { NoPipe = 1, GuestDualStack = 2, PendingReuse = 4 };
+int get(int fd);
+int update(int fd, int mask, bool on);
+}
+
 namespace idroid::nosigpipe {
 
 void init();  // in the first process, once the shared arena is there

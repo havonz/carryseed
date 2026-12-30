@@ -1203,25 +1203,41 @@ Sys open_socket(int domain, int type, int protocol) {
 }
 
 
-// Darwin accepts a pair of IPv4 and IPv6 wildcard listeners on one port.
-// Linux normally reserves the IPv4 port for a dual-stack socket. Keep that
-// default except when the second bind actually needs an IPv6-only listener.
+// XNU allows a wildcard v6 listener after a v4 one, but a dual-stack
+// listener already bound to :: owns the v4 port too. On Linux REUSEADDR can
+// defer the conflict until listen(), when V6ONLY can no longer be changed.
 Sys bind_socket(int fd, Address& addr) {
-  if (bind(fd, addr.ptr(), addr.len) == 0) return Sys::ok();
+  int type = 0, only = 0, reuse = 0, share = 0;
+  socklen_t len = sizeof(int);
+  if (addr.storage.ss_family != AF_INET6 ||
+      !IN6_IS_ADDR_UNSPECIFIED(&reinterpret_cast<const sockaddr_in6*>(addr.ptr())->sin6_addr) ||
+      getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) || type != SOCK_STREAM ||
+      getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, &len) || only ||
+      getsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, &len) ||
+      getsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &share, &len) || share)
+    return host(bind(fd, addr.ptr(), addr.len));
+
+  const int off = 0, on = 1;
+  if (reuse && setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &off, sizeof off))
+    return Sys::fail(d::err(errno));
+  if (bind(fd, addr.ptr(), addr.len) == 0) {
+    if (reuse && socket_flags::update(fd, socket_flags::PendingReuse, true) < 0)
+      setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse);
+    return Sys::ok();
+  }
   const int error = errno;
-  if (error == EADDRINUSE && addr.storage.ss_family == AF_INET6) {
-    const auto* v6 = reinterpret_cast<const sockaddr_in6*>(addr.ptr());
-    int type = 0, reuse = 0, only = 0;
-    socklen_t len = sizeof(int);
-    const int enable = 1;
-    if (v6->sin6_port && IN6_IS_ADDR_UNSPECIFIED(&v6->sin6_addr) &&
-        !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) && type == SOCK_STREAM &&
-        !getsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, &len) && reuse &&
-        !getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, &len) && !only &&
-        !setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &enable, sizeof enable)) {
-      if (bind(fd, addr.ptr(), addr.len) == 0) return Sys::ok();
-      setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, sizeof only);
+  if (error == EADDRINUSE && !setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on)) {
+    if (!bind(fd, addr.ptr(), addr.len)) {
+      if (reuse) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse);
+      socket_flags::update(fd, socket_flags::GuestDualStack, true);
+      return Sys::ok();
     }
+    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
+  }
+  if (reuse) {
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse);
+    // A v6 TIME_WAIT socket also collides with the non-reuse bind.
+    if (error == EADDRINUSE) return host(bind(fd, addr.ptr(), addr.len));
   }
   return Sys::fail(d::err(error));
 }
@@ -1236,9 +1252,17 @@ const bool kBridged = [] {
 Sys listen_socket(int fd, int backlog) {
   int domain = 0;
   socklen_t len = sizeof domain;
-  if (!kBridged && !getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) &&
-      (domain == AF_INET || domain == AF_INET6) && setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3) != 0)
+  getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len);
+  if (!kBridged && (domain == AF_INET || domain == AF_INET6) && setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3) != 0)
     ILOG(kMissing, "listen fd %d: not bound to the loopback interface (%s)", fd, strerror(errno));
+  if (domain == AF_INET6) {
+    const int flags = socket_flags::get(fd);
+    if (flags >= 0 && (flags & socket_flags::PendingReuse)) {
+      const int on = 1;
+      if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on)) return Sys::fail(d::err(errno));
+      socket_flags::update(fd, socket_flags::PendingReuse, false);
+    }
+  }
   return host(listen(fd, backlog));
 }
 
@@ -1263,6 +1287,9 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
   int flags = fcntl(fd, F_GETFL);
   if (flags >= 0 && (flags & O_NONBLOCK)) fcntl(conn, F_SETFL, fcntl(conn, F_GETFL) | O_NONBLOCK);
   if (nosigpipe::get(fd) == 1) nosigpipe::set(conn, true);  // as SO_NOSIGPIPE of the listener's
+  // XNU leaves V6ONLY on the listener, even when the caller explicitly set it.
+  if (peer.storage.ss_family == AF_INET6)
+    socket_flags::update(conn, socket_flags::GuestDualStack, true);
   if (dst) peer.write(gp<void>(dst), gp<uint32_t>(len));
   return Sys::ok(static_cast<uint64_t>(conn));
 }
@@ -1521,18 +1548,27 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     *len = sizeof dtv;
     return Sys::ok();
   }
+  const bool reuse6 = domain == AF_INET6 && level == SOL_SOCKET && opt == SO_REUSEADDR;
   if (!get) {
     if (a[4] && !vm::range_in_guest(a[3], a[4])) return Sys::fail(d::EFAULT_);
-    return host(setsockopt(fd, level, opt, gp<void>(a[3]), a[4]));
+    auto result = host(setsockopt(fd, level, opt, gp<void>(a[3]), a[4]));
+    if (!result.err && reuse6) socket_flags::update(fd, socket_flags::PendingReuse, false);
+    return result;
   }
   if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
   auto* len = gp<socklen_t>(a[4]);
-  if (out_if || quiet || policy || (level == SOL_SOCKET && opt == SO_ERROR)) {
+  const bool v6only = domain == AF_INET6 && level == IPPROTO_IPV6 && opt == IPV6_V6ONLY;
+  const int markers = reuse6 || v6only ? socket_flags::get(fd) : 0;
+  const bool deferred = reuse6 && markers > 0 && (markers & socket_flags::PendingReuse);
+  if (v6only && markers > 0 && (markers & socket_flags::GuestDualStack)) policy = true;
+  if (out_if || quiet || policy || deferred || (level == SOL_SOCKET && opt == SO_ERROR)) {
     if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
     if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
     int value = 0;
     *len = sizeof value;
-    if (quiet) {
+    if (deferred) {
+      value = 1;
+    } else if (quiet) {
       value = nosigpipe::get(fd);
       if (value < 0) return Sys::fail(d::err(errno));
     } else if (policy) {

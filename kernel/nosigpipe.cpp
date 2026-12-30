@@ -10,13 +10,23 @@
 
 #include "shm.h"
 
+namespace idroid::socket_flags {
+static shm::Lock* lock;
+// No guest file uses host O_ASYNC. F_SETSIG gives us a small per-open-file
+// field whose lifetime is managed by Linux, even across descriptor reuse.
+int get(int fd) { return fcntl(fd, F_GETSIG); }
+
+int update(int fd, int mask, bool on) {
+  // A process holding a dup can change SO_NOSIGPIPE during a bind.
+  shm::Hold hold(*lock);
+  int flags = get(fd);
+  if (flags < 0) return -1;
+  return fcntl(fd, F_SETSIG, on ? flags | mask : flags & ~mask);
+}
+}  // namespace idroid::socket_flags
+
 namespace idroid::nosigpipe {
 namespace {
-
-// Linux has no such flag on a file. It keeps with each open file, of any kind, which signal is
-// to say that the file is ready (F_SETSIG), for files with O_ASYNC, which no guest's file is
-// given: that place holds the flag, as SIGPIPE's number.
-constexpr int kMark = SIGPIPE;
 
 // Whether any process ever set one: until then a write asks nothing.
 std::atomic<uint32_t>* g_used = nullptr;
@@ -35,16 +45,19 @@ bool pending() {
 
 }  // namespace
 
-void init() { g_used = shm::make<std::atomic<uint32_t>>(); }
+void init() {
+  socket_flags::lock = shm::make<shm::Lock>();
+  g_used = shm::make<std::atomic<uint32_t>>();
+}
 
 int get(int fd) {
-  int sig = fcntl(fd, F_GETSIG);
-  return sig < 0 ? -1 : sig == kMark;
+  int flags = socket_flags::get(fd);
+  return flags < 0 ? -1 : flags & socket_flags::NoPipe;
 }
 
 int set(int fd, bool on) {
   if (on && g_used) g_used->store(1, std::memory_order_release);
-  return fcntl(fd, F_SETSIG, on ? kMark : 0);
+  return socket_flags::update(fd, socket_flags::NoPipe, on);
 }
 
 Quiet::Quiet(int fd) {
