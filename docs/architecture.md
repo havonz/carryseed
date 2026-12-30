@@ -214,8 +214,17 @@ Metal: see [gpu/README.md](../gpu/README.md) and [mac-gpu.md](mac-gpu.md).
 The local ikernel stores a Darwin filesec in `user.idroid.acl` on regular files and directories.
 This preserves ordered allow and deny entries alongside guest ownership and mode bits. Extended
 stat and chmod calls and `ATTR_CMN_EXTENDED_SECURITY` share this representation. New files and
-directories inherit entries from their parent. A clone also takes the source ACL when requested
-with `CLONE_ACL`. Renaming keeps the inode's existing ACL.
+directories inherit entries from their parent. A clone inherits from its destination parent
+and also takes the source ACL with `CLONE_ACL`. On macOS 26 these rules apply only to the
+top-level item. Existing descendants in the copied tree have no ACL. Files created later
+inherit from their new parent. Renaming keeps the inode's existing ACL.
+
+`clonefile` walks directories iteratively to keep the syscall stack independent of tree depth.
+A clone is built beside its destination, then published with a non-replacing rename.
+On failure the kernel removes the entries it created in reverse order. Each file first
+tries a Linux reflink, then a range copy and finally buffered I/O. The last two paths
+use separate storage even when APFS would share blocks. The path resolver cannot
+guarantee `CLONE_RESOLVE_BENEATH` across the host lookup and returns `ENOTSUP` for that flag.
 
 For ACL checks, `kernel/acl.cpp` resolves local user and group UUIDs using guest credentials and
 the guest's passwd and group files at boot. Undecided rights fall back to guest mode bits.

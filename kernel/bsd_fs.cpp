@@ -3,11 +3,9 @@
 // File system calls beyond open/read/write: statfs and the mount table, directories and
 // links, ownership and modes, times, extended attributes (host user.* attributes),
 // getattrlist, pipes, process groups and credentials.
-#include <climits>
-#include <vector>
-#include <poll.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -21,8 +19,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
+#include <string>
+#include <vector>
 
 #include "acl.h"
 #include "darwin.h"
@@ -208,99 +212,181 @@ uint32_t cmn_size(int bit) {
   return k[bit];
 }
 
-// clonefile: dst becomes a copy of src, a file, a symbolic link or a whole directory tree,
-// with the guest's modes, extended attributes and (unless the caller is to own the copy)
-// owners. APFS shares the blocks; here a reflink is tried and otherwise the data is
-// copied. Returns a Darwin errno.
-int clone_tree(const char* src, const char* dst, bool own, bool copy_acl, int depth = 0) {
-  struct stat st;
-  if (lstat(src, &st) != 0) return d::err(errno);
-  struct stat guest = st;
-  d::apply_guest_mode(guest, src, -1, false);
-  acl::FileSec initial;
-  if (!S_ISLNK(st.st_mode)) {
-    if (int e = acl::check(src, -1, acl::kRead | (copy_acl ? acl::kReadSecurity : 0), false)) return e;
-    if (copy_acl) {
-      if (int e = acl::read(initial, src, -1, false)) return e;
+// Keep the data and xattr buffers off the syscall stack. A directory walk can
+// reuse them because no file has to stay open while another is being copied.
+constexpr size_t kCloneBuffer = 64 * 1024;
+
+int clone_data(int in, int out, off_t left, char* buf) {
+  if (ioctl(out, 0x40049409 /* FICLONE */, in) == 0) return 0;
+  if (errno != EOPNOTSUPP && errno != ENOTTY && errno != EXDEV && errno != EINVAL && errno != ENOSYS)
+    return d::err(errno);
+
+  // Both fallbacks advance the same descriptors. If a range copy stops
+  // early, resume at that offset rather than accepting a truncated file.
+  while (left > 0) {
+    ssize_t n = syscall(SYS_copy_file_range, in, nullptr, out, nullptr, static_cast<size_t>(left), 0);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) {
+      if (n < 0 && errno != EXDEV && errno != EOPNOTSUPP && errno != ENOSYS && errno != EINVAL)
+        return d::err(errno);
+      break;
+    }
+    left -= n;
+  }
+  while (left > 0) {
+    ssize_t n = read(in, buf, std::min<off_t>(left, kCloneBuffer));
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return n ? d::err(errno) : d::EIO_;
+    for (ssize_t off = 0; off < n;) {
+      ssize_t written = write(out, buf + off, n - off);
+      if (written < 0 && errno == EINTR) continue;
+      if (written <= 0) return written ? d::err(errno) : d::EIO_;
+      off += written;
+    }
+    left -= n;
+  }
+  return 0;
+}
+
+int clone_attributes(int in, int out, const char* src, const char* dst, struct stat st,
+                     bool own, char* buf) {
+  const bool directory = S_ISDIR(st.st_mode);
+  d::apply_guest_mode(st, src, in, false);
+  // Darwin clears the set-id bits on regular files. The host mode must
+  // still let ikernel finish a read-only tree and remove it on failure.
+  uint32_t mode = st.st_mode & (directory ? 07777 : 01777);
+  if (int e = d::set_guest_mode(dst, out, mode, false)) return e;
+  uint32_t uid = own ? proc::cred().euid : st.st_uid;
+  uint32_t gid = own ? proc::cred().egid : st.st_gid;
+  if (int e = d::set_owner(dst, out, uid, gid, false, true)) return e;
+  if (uint32_t flags = d::get_guest_flags(src, in, false)) {
+    if (int e = d::set_guest_flags(dst, out, flags, false)) return e;
+  }
+
+  ssize_t n = flistxattr(in, buf, kCloneBuffer);
+  if (n < 0 && errno != ENOTSUP) return d::err(errno);
+  if (n > 0) {
+    std::string names(buf, n);
+    for (const char* key = names.data(); key < names.data() + names.size(); key += strlen(key) + 1) {
+      if (strncmp(key, "user.", 5) || !strncmp(key, "user.idroid.", 12)) continue;
+      ssize_t size = fgetxattr(in, key, buf, kCloneBuffer);
+      if (size < 0 && errno == ENODATA) continue;
+      if (size < 0 || fsetxattr(out, key, buf, size, 0)) return d::err(errno);
     }
   }
-  if (S_ISLNK(st.st_mode)) {
-    char target[path::kMax];
-    ssize_t n = readlink(src, target, sizeof target - 1);
-    if (n < 0) return d::err(errno);
-    target[n] = 0;
-    if (symlink(target, dst) != 0) return d::err(errno);
-  } else if (S_ISDIR(st.st_mode)) {
-    if (depth > 64) return d::ELOOP_;
-    if (mkdir(dst, (st.st_mode & 07777) | 0700) != 0) return d::err(errno);
-    // Children inherit from the new directory, including any explicit
-    // rules that CLONE_ACL carried from the source.
-    if (int e = acl::inherit(dst, -1, true, &initial)) { rmdir(dst); return e; }
-    DIR* dir = opendir(src);
-    if (!dir) return d::err(errno);
-    int e = 0;
-    while (dirent* de = readdir(dir)) {
-      if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-      char s2[path::kMax], d2[path::kMax];
-      if (snprintf(s2, sizeof s2, "%s/%s", src, de->d_name) >= static_cast<int>(sizeof s2) ||
-          snprintf(d2, sizeof d2, "%s/%s", dst, de->d_name) >= static_cast<int>(sizeof d2)) { e = d::ENAMETOOLONG_; break; }
-      if ((e = clone_tree(s2, d2, own, copy_acl, depth + 1))) break;
+  if (!directory) {
+    const timespec times[] = {st.st_atim, st.st_mtim};
+    if (futimens(out, times)) return d::err(errno);
+  }
+  return 0;
+}
+
+// Stage beside the requested name so publication cannot replace a concurrent
+// creator. Only paths created by this call are eligible for rollback.
+int clone_tree(const char* src, const char* dst, const struct stat& source, bool own, bool copy_acl) {
+  const size_t src_len = strlen(src);
+  if (S_ISDIR(source.st_mode)) {
+    if (src_len == path::root_len() + 1 && src[path::root_len()] == '/') return d::EPERM_;
+    if (!strncmp(src, dst, src_len) && dst[src_len] == '/') return d::EINVAL_;
+  }
+  std::unique_ptr<char[]> buf(new (std::nothrow) char[kCloneBuffer]);
+  if (!buf) return d::ENOMEM_;
+
+  std::string stage(dst, strrchr(dst, '/') + 1);
+  stage += ".idroid-clone-XXXXXX";
+  if (!mkdtemp(stage.data())) return d::err(errno);
+  const std::string root = stage + "/item";
+  struct Entry {
+    std::string suffix;
+    bool directory;
+  };
+  std::vector<Entry> created;
+  auto clone_one = [&](const std::string& suffix, const struct stat& st) -> int {
+    std::string from = src + suffix, to = root + suffix;
+    if (from.size() >= path::kMax || to.size() >= path::kMax) return d::ENAMETOOLONG_;
+    if (S_ISLNK(st.st_mode)) {
+      ssize_t n = readlink(from.c_str(), buf.get(), kCloneBuffer - 1);
+      if (n < 0) return d::err(errno);
+      buf[n] = 0;
+      if (symlink(buf.get(), to.c_str())) return d::err(errno);
+      created.push_back({suffix, false});
+      return 0;
     }
-    closedir(dir);
-    if (e) return e;
-  } else if (S_ISREG(st.st_mode)) {
-    int in = open(src, O_RDONLY | O_CLOEXEC);
+    if (S_ISFIFO(st.st_mode) && !suffix.empty()) {
+      if (mkfifo(to.c_str(), st.st_mode & 0777)) return d::err(errno);
+      created.push_back({suffix, false});
+      return 0;
+    }
+    const bool directory = S_ISDIR(st.st_mode);
+    if (!directory && !S_ISREG(st.st_mode)) return d::EINVAL_;
+    int in = open(from.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (directory ? O_DIRECTORY : O_NONBLOCK));
     if (in < 0) return d::err(errno);
-    int out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (st.st_mode & 07777) | 0600);
-    if (out < 0) { int e = d::err(errno); close(in); return e; }
-    int e = 0;
-    static std::atomic<bool> g_ficlone_unsupported{false};
-    bool cloned = false;
-    if (!g_ficlone_unsupported.load(std::memory_order_relaxed)) {
-      if (ioctl(out, 0x40049409 /*FICLONE*/, in) == 0) cloned = true;
-      else if (errno == EOPNOTSUPP || errno == ENOTTY || errno == EINVAL || errno == ENOSYS)
-        g_ficlone_unsupported.store(true, std::memory_order_relaxed);
+    struct stat current;
+    int e = fstat(in, &current) ? d::err(errno) : 0;
+    if (!e && (current.st_ino != st.st_ino || current.st_dev != st.st_dev)) e = d::ENOENT_;
+    const bool take_acl = suffix.empty() && copy_acl;
+    const uint32_t access = acl::kRead | (directory ? acl::kExecute : 0) | (take_acl ? acl::kReadSecurity : 0);
+    if (!e) e = acl::check(from.c_str(), in, access);
+    if (e) { close(in); return e; }
+
+    int out = -1;
+    if (directory) {
+      if (mkdir(to.c_str(), 0700) == 0) {
+        created.push_back({suffix, true});
+        out = open(to.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+      }
+    } else {
+      out = open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+      if (out >= 0) created.push_back({suffix, false});
     }
-    if (!cloned) {
-      off_t left = st.st_size;
-      while (left > 0 && !e) {
-        ssize_t k = syscall(SYS_copy_file_range, in, nullptr, out, nullptr, static_cast<size_t>(left), 0);
-        if (k > 0) { left -= k; continue; }
-        if (k == 0) break;
-        if (errno == EINTR) continue;
-        // (not across these file systems, or not this kernel): by hand
-        char buf[1 << 16];
-        ssize_t r;
-        while ((r = read(in, buf, sizeof buf)) > 0)
-          if (write(out, buf, static_cast<size_t>(r)) != r) { e = d::err(errno); break; }
-        if (r < 0) e = d::err(errno);
+    if (out < 0) e = d::err(errno);
+    if (!e && !directory) e = clone_data(in, out, current.st_size, buf.get());
+    if (!e) e = clone_attributes(in, out, from.c_str(), (dst + suffix).c_str(), current, own, buf.get());
+    // XNU combines source and inherited ACLs on the named item only.
+    // Existing descendants are unlike files created after the clone
+    // (tests/abi/acl.c). Inherit from the final parent, never from staging.
+    if (!e && suffix.empty()) {
+      acl::FileSec initial;
+      if (take_acl) e = acl::read(initial, src, in, false);
+      if (!e) e = acl::inherit(dst, out, directory, take_acl ? &initial : nullptr);
+    }
+    if (out >= 0 && close(out) && !e) e = d::err(errno);
+    close(in);
+    return e;
+  };
+
+  // A recursive traversal consumes the fixed syscall stack even for a
+  // shallow app bundle. Use the creation order as a worklist and undo log.
+  int e = clone_one("", source);
+  for (size_t i = 0; !e && i < created.size(); ++i) {
+    if (!created[i].directory) continue;
+    const std::string prefix = created[i].suffix + "/";
+    int fd = open((src + created[i].suffix).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) { e = d::err(errno); break; }
+    DIR* dir = fdopendir(fd);
+    if (!dir) { e = d::err(errno); close(fd); break; }
+    while (!e) {
+      errno = 0;
+      dirent* de = readdir(dir);
+      if (!de) {
+        if (errno) e = d::err(errno);
         break;
       }
+      if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+      struct stat st;
+      if (fstatat(fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW)) { e = d::err(errno); break; }
+      e = clone_one(prefix + de->d_name, st);
     }
-    if (!e) e = acl::inherit(dst, out, false, &initial);
-    close(in);
-    close(out);
-    if (e) { unlink(dst); return e; }
-  } else {
-    return d::ENOTSUP_;
+    closedir(dir);
   }
-  if (!S_ISLNK(st.st_mode)) {
-    // The firmware's own attributes (not the ones the mode and owner are kept in).
-    char names[4096], value[8192];
-    ssize_t n = llistxattr(src, names, sizeof names);
-    for (ssize_t i = 0; i < n; i += static_cast<ssize_t>(strlen(names + i)) + 1) {
-      if (strncmp(names + i, "user.", 5) != 0 || strncmp(names + i, "user.idroid.", 12) == 0) continue;
-      ssize_t v = lgetxattr(src, names + i, value, sizeof value);
-      if (v >= 0) lsetxattr(dst, names + i, value, static_cast<size_t>(v), 0);
-    }
-    uint32_t gperms = guest.st_mode & 07777;
-    uint32_t hperms = (st.st_mode & 07777) | (S_ISDIR(st.st_mode) ? 0700 : 0600);
-    if (gperms != hperms) d::set_guest_mode(dst, -1, gperms, false);
-    if (uint32_t fl = d::get_guest_flags(src, -1, false)) d::set_guest_flags(dst, -1, fl, false);
+  if (!e && syscall(SYS_renameat2, AT_FDCWD, root.c_str(), AT_FDCWD, dst, 1 /* RENAME_NOREPLACE */))
+    e = d::err(errno);
+  if (e) {
+    for (auto it = created.rbegin(); it != created.rend(); ++it)
+      unlinkat(AT_FDCWD, (root + it->suffix).c_str(), it->directory ? AT_REMOVEDIR : 0);
   }
-  if (own) d::set_owner(dst, -1, proc::cred().euid, proc::cred().egid, false, true);
-  else d::set_owner(dst, -1, guest.st_uid, guest.st_gid, false, true);
-  return 0;
+  rmdir(stage.c_str());
+  return e;
 }
 
 uint32_t vnode_type(mode_t m) {
@@ -907,28 +993,34 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_clonefileat: case B_fclonefileat: {
-      // clonefileat(src_dirfd, src, dst_dirfd, dst, flags); fclonefileat(srcfd, dst_dirfd,
-      // dst, flags). Flags: CLONE_NOFOLLOW 1, CLONE_NOOWNERCOPY 2, CLONE_ACL 4.
+      // Flag values from Darwin's sys/clonefile.h. Like setattrlist, a
+      // two-step pathname lookup cannot guarantee RESOLVE_BENEATH.
       bool byfd = n == B_fclonefileat;
       uint32_t fl = static_cast<uint32_t>(a[byfd ? 3 : 4]);
+      if (fl & ~0x1fu) { *out = Sys::fail(d::EINVAL_); return true; }
+      if (fl & 0x10) { *out = Sys::fail(d::ENOTSUP_); return true; }
+      const bool no_links = (fl & 8) != 0;
       if (byfd) {
         char g[path::kMax];
         if ((e = fd_guest_path(static_cast<int>(a[0]), g)) || (e = path::resolve(g, true, hp))) { *out = Sys::fail(e); return true; }
-      } else if ((e = at(static_cast<int64_t>(a[0]), a[1], !(fl & 1), hp))) {
+      } else if ((e = at(static_cast<int64_t>(a[0]), a[1], !(fl & 1), hp, nullptr, no_links))) {
         *out = Sys::fail(e);
         return true;
       }
-      if ((e = at(static_cast<int64_t>(a[byfd ? 1 : 2]), a[byfd ? 2 : 3], false, hp2))) { *out = Sys::fail(e); return true; }
+      if ((e = at(static_cast<int64_t>(a[byfd ? 1 : 2]), a[byfd ? 2 : 3], false, hp2, nullptr, no_links))) {
+        *out = Sys::fail(e);
+        return true;
+      }
       if (d::is_macos_sealed_host_path(hp2)) { *out = Sys::fail(d::EROFS_); return true; }
       struct stat st;
       if (lstat(hp2, &st) == 0) { *out = Sys::fail(d::EEXIST_); return true; }
-      // Only root keeps the source's owners; anyone else owns the copy.
+      if (errno != ENOENT) { *out = Sys::fail(d::err(errno)); return true; }
       if (lstat(hp, &st)) { *out = Sys::fail(d::err(errno)); return true; }
       if ((e = acl::check_parent(hp2, S_ISDIR(st.st_mode) ? acl::kAppend : acl::kWrite))) {
         *out = Sys::fail(e);
         return true;
       }
-      e = clone_tree(hp, hp2, (fl & 2) || proc::cred().euid != 0, fl & 4);
+      e = clone_tree(hp, hp2, st, (fl & 2) || proc::cred().euid != 0, fl & 4);
       ILOG(kLoad, "clonefile %s -> %s flags %#x: %d", hp, hp2, fl, e);
       *out = e ? Sys::fail(e) : Sys::ok();
       return true;

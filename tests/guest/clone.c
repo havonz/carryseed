@@ -24,6 +24,15 @@ int main(void) {
   close(f);
   symlink("sub/file", "/tmp/clone-test/src/link");
 
+  // A short path can contain more components than the old recursion limit.
+  char deep[256] = "/tmp/clone-test/src";
+  for (int i = 0; i < 70; ++i) {
+    strcat(deep, "/d");
+    if (mkdir(deep, 0700)) return 1;
+  }
+  strcat(deep, "/leaf");
+  if (symlink("missing", deep)) return 1;
+
   int r = clonefile("/tmp/clone-test/src", "/tmp/clone-test/dst", 0);
   struct stat a, b;
   stat("/tmp/clone-test/src/sub/file", &a);
@@ -37,6 +46,13 @@ int main(void) {
          target, dd.st_mode & 0777);
   bad += r || rs || b.st_size != a.st_size || (b.st_mode & 0777) != 0640 || strcmp(target, "sub/file") ||
          (dd.st_mode & 0777) != 0700;
+
+  memcpy(deep + strlen("/tmp/clone-test/"), "dst", 3);
+  bad += readlink(deep, target, sizeof target) != 7 || memcmp(target, "missing", 7);
+  static char body[sizeof data];
+  int cloned = open("/tmp/clone-test/dst/sub/file", O_RDONLY);
+  bad += cloned < 0 || read(cloned, body, sizeof body) != sizeof data || memcmp(body, data, sizeof data);
+  if (cloned >= 0) close(cloned);
 
   r = clonefile("/tmp/clone-test/src", "/tmp/clone-test/dst", 0);
   printf("onto an existing name: %d (%s)\n", r, r ? "refused" : "accepted");
@@ -77,12 +93,12 @@ int main(void) {
   bad += unlink(blob) != 0;
   fd = open(record, O_RDONLY);
   bad += fstat(fd, &b) || b.st_nlink != 1;
-  static char body[sizeof data];
   bad += read(fd, body, sizeof body) != sizeof body || memcmp(body, data, sizeof body);
   bad += unlink(record) != 0;
   bad += fstat(fd, &b) || b.st_nlink != 0;
   close(fd);
 
+  removefile("/tmp/clone-test", NULL, REMOVEFILE_RECURSIVE);
   printf(bad ? "FAILED\n" : "done\n");
   return 0;
 }

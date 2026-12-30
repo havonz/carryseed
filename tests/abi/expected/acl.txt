@@ -17,6 +17,10 @@ clone: r=0 errno=0
 clone inherits: 68 bytes count 1 first 12/400 second 0/0
 clone with ACL: r=0 errno=0
 clone preserves and inherits: 92 bytes count 2 first 2/8 second 12/400
+clone tree: r=0 errno=0
+cloned directory: 92 bytes count 2 first 1/800 second 72/400
+existing leaf: none
+fresh leaf: 68 bytes count 1 first 12/400 second 0/0
 rename preserves: 68 bytes count 1 first 2/8 second 0/0
 unlinked fd: 68 bytes count 1 first 2/8 second 0/0
 clear by fd: r=0 errno=0

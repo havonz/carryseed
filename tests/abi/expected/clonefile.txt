@@ -1,0 +1,10 @@
+denied child: r=-1 errno=13 extra=0
+unprivileged clone: exit 0
+tree: r=0 errno=0
+metadata: stat=0 mode=755 mtime=1 attr=1
+exists: r=-1 errno=17
+independent writes: 1
+symlink: r=0 length=4
+no links: r=-1 errno=62
+invalid flags: r=-1 errno=22
+end: reached

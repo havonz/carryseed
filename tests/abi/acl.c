@@ -126,6 +126,29 @@ int main(void) {
   r = clonefile("source", "dir/withacl", 4 /* CLONE_ACL */);
   REC("clone with ACL", "r=%d errno=%d", r, r ? errno : 0);
   report("clone preserves and inherits", acl_get_file("dir/withacl", ACL_TYPE_EXTENDED));
+  // An existing leaf in a cloned tree and a newly created leaf under
+  // the same directory do not necessarily get the same inherited rules.
+  if (mkdir("bundle", 0700)) return 1;
+  int item = open("bundle/item", O_CREAT | O_RDWR, 0600);
+  if (item < 0 || acl_set_fd(item, file)) return 1;
+  close(item);
+  acl_t top = rule(ACL_EXTENDED_ALLOW, ACL_READ_SECURITY, 0);
+  if (acl_set_file("bundle", ACL_TYPE_EXTENDED, top)) return 1;
+  acl_free(top);
+  r = clonefile("bundle", "dir/bundle", CLONE_ACL);
+  REC("clone tree", "r=%d errno=%d", r, r ? errno : 0);
+  report("cloned directory", acl_get_file("dir/bundle", ACL_TYPE_EXTENDED));
+  report("existing leaf", acl_get_file("dir/bundle/item", ACL_TYPE_EXTENDED));
+  int fresh = open("dir/bundle/fresh", O_CREAT | O_RDWR, 0600);
+  if (fresh < 0) return 1;
+  report("fresh leaf", acl_get_fd(fresh));
+  close(fresh);
+  unlink("dir/bundle/fresh");
+  unlink("dir/bundle/item");
+  rmdir("dir/bundle");
+  unlink("bundle/item");
+  rmdir("bundle");
+
   rename("source", "dir/moved");
   report("rename preserves", acl_get_file("dir/moved", ACL_TYPE_EXTENDED));
   unlink("dir/moved");
