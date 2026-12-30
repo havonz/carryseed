@@ -243,7 +243,7 @@ static void* race_reader_thread(void* arg) {
 
 static void cleanup_dir(const char* dir) {
   DIR* d = opendir(dir);
-  if (!d) return;
+  if (!d) fatal("opendir %s failed", dir);
   struct dirent* de;
   while ((de = readdir(d)) != nullptr) {
     if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
@@ -252,14 +252,16 @@ static void cleanup_dir(const char* dir) {
     unlink(p);
   }
   closedir(d);
-  rmdir(dir);
+  if (rmdir(dir) != 0) fatal("rmdir %s failed", dir);
 }
 
 int main() {
   const char* base = getenv("TMPDIR");
   if (!base || !*base) base = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
-  snprintf(path::g_shm_dir, sizeof path::g_shm_dir, "%s/memobjtest.%d", base, getpid());
-  if (mkdir(path::g_shm_dir, 0700) != 0) fatal("mkdir %s failed", path::g_shm_dir);
+  char root[sizeof path::g_shm_dir - sizeof "/shm"];
+  snprintf(root, sizeof root, "%s/memobjtest.XXXXXX", base);
+  if (!mkdtemp(root)) fatal("mkdtemp failed");
+  snprintf(path::g_shm_dir, sizeof path::g_shm_dir, "%s/shm", root);
 
   // Reserve a portion of the remote VA window as PROT_NONE so MAP_FIXED is safe on any host.
   void* res = mmap(reinterpret_cast<void*>(0x410000000ull), 64ull << 20, PROT_NONE,
@@ -268,6 +270,17 @@ int main() {
 
   shm::init();
   memobj::init();
+
+  // The backing directory may be absent at first use or disappear between allocations.
+  for (int i = 0; i < 2; ++i) {
+    uint64_t len = vm::kPage;
+    uint32_t port = 0;
+    check(memobj::make_entry(&len, 0, 0x020000 /*NAMED_CREATE*/, 0, &port) == 0 && port,
+          i ? "recreate removed backing directory" : "create missing backing directory");
+    ipc::port_deallocate(port);
+    if (!i) cleanup_dir(path::g_shm_dir);
+  }
+
   const uint64_t page = 0x410000000ull;
   memobj::on_protect(page, vm::kPage, PROT_READ | PROT_EXEC);
   check(!isa_compat::forgotten.load(), "RX keeps instruction tracking");
@@ -720,6 +733,7 @@ int main() {
   }
 
   cleanup_dir(path::g_shm_dir);
+  if (rmdir(root) != 0) fatal("rmdir %s failed", root);
   printf("memobjtest: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

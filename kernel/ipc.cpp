@@ -2211,6 +2211,11 @@ uint64_t semaphore_destroy(uint32_t name) {
   return 0;
 }
 
+static void signal_one(Port* p) {
+  p->kobj_data++;
+  wake(static_cast<uint32_t>(p - g->ports), false);
+}
+
 uint64_t semaphore_signal(uint32_t name, bool all) {
   IpcHold h;
   Port* p = semaphore_port(name);
@@ -2221,13 +2226,12 @@ uint64_t semaphore_signal(uint32_t name, bool all) {
     p->seqno++;
     wake(static_cast<uint32_t>(p - g->ports), true);
   } else {
-    p->kobj_data++;
-    wake(static_cast<uint32_t>(p - g->ports), false);
+    signal_one(p);
   }
   return 0;
 }
 
-uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
+uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns, std::optional<uint32_t> signal_name) {
   auto now = [] {
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -2253,8 +2257,19 @@ uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
       IpcHold h;
       const bool waited = p != nullptr;
       if (!waited) {
+        // XNU looks up the signal right first but validates both before
+        // changing either count. Keep the handoff under the same IPC lock.
+        Port* signal = signal_name ? semaphore_port(*signal_name) : nullptr;
+        if (signal_name && !signal) return not_a_semaphore(*signal_name);
         p = semaphore_port(name);
         if (!p) return not_a_semaphore(name);
+        if (signal) {
+          // A zero-time poll has its answer before its own signal is posted.
+          // A blocking wait on the same object can take that signal.
+          const bool empty_poll = timeout_ns == 0 && !p->kobj_data;
+          signal_one(signal);
+          if (empty_poll) return 49;
+        }
         port_gen = p->gen;
         broadcast = p->seqno;
       } else if (p->gen != port_gen) {

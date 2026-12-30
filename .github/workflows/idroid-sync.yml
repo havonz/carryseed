@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: iDroid backports
+
+on:
+  schedule:
+    - cron: '17 2 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/idroid-sync.yml'
+      - 'scripts/idroid-*'
+      - 'scripts/test-idroid-sync.py'
+      - 'tests/apps/**'
+      - 'scripts/build-ikernel.sh'
+      - 'scripts/build-idroid-lab.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test-idroid-sync.py
+      - run: python3 -m unittest discover -s tests/apps
+      - run: bash -n scripts/build-ikernel.sh && bash -n scripts/build-idroid-lab.sh
+      - name: Fetch upstream without a working tree
+        run: |
+          git clone --bare --single-branch --branch main --no-tags \
+            https://github.com/tiann/iDroid.git work/idroid-sync.git
+      - name: Check each candidate against the same Carryseed commit
+        shell: bash
+        run: |
+          python3 scripts/idroid-sync.py --out work/backports | tee "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: idroid-backports
+          path: work/backports/
+          if-no-files-found: error
+          retention-days: 30

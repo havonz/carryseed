@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/clonefile.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 int main(void) {
@@ -21,6 +22,8 @@ int main(void) {
   static char data[300000];
   memset(data, 'x', sizeof data);
   write(f, data, sizeof data);
+  struct timeval times[] = {{1234567890, 1000}, {1334567890, 2000}};
+  bad += futimes(f, times) != 0;
   close(f);
   symlink("sub/file", "/tmp/clone-test/src/link");
 
@@ -33,10 +36,20 @@ int main(void) {
   strcat(deep, "/leaf");
   if (symlink("missing", deep)) return 1;
 
+  // A staged bundle can contain nested extensions alongside ordinary files.
+  bad += mkdir("/tmp/clone-test/src/PlugIns", 0755) != 0;
+  bad += mkdir("/tmp/clone-test/src/PlugIns/Widget.appex", 0755) != 0;
+  bad += mkdir("/tmp/clone-test/src/PlugIns/Widget.appex/Resources", 0755) != 0;
+  f = open("/tmp/clone-test/src/PlugIns/Widget.appex/Resources/title", O_CREAT | O_WRONLY, 0644);
+  bad += f < 0 || write(f, "Title", 5) != 5;
+  if (f >= 0) close(f);
+
   int r = clonefile("/tmp/clone-test/src", "/tmp/clone-test/dst", 0);
   struct stat a, b;
   stat("/tmp/clone-test/src/sub/file", &a);
   int rs = stat("/tmp/clone-test/dst/sub/file", &b);
+  bad += rs || b.st_atime != times[0].tv_sec || b.st_atimespec.tv_nsec != times[0].tv_usec * 1000 ||
+         b.st_mtime != times[1].tv_sec || b.st_mtimespec.tv_nsec != times[1].tv_usec * 1000;
   char target[64] = {0};
   readlink("/tmp/clone-test/dst/link", target, sizeof target - 1);
   struct stat ds, dd;
@@ -46,6 +59,10 @@ int main(void) {
          target, dd.st_mode & 0777);
   bad += r || rs || b.st_size != a.st_size || (b.st_mode & 0777) != 0640 || strcmp(target, "sub/file") ||
          (dd.st_mode & 0777) != 0700;
+  f = open("/tmp/clone-test/dst/PlugIns/Widget.appex/Resources/title", O_RDONLY);
+  char title[5];
+  bad += f < 0 || read(f, title, sizeof title) != sizeof title || memcmp(title, "Title", sizeof title);
+  if (f >= 0) close(f);
 
   memcpy(deep + strlen("/tmp/clone-test/"), "dst", 3);
   bad += readlink(deep, target, sizeof target) != 7 || memcmp(target, "missing", 7);
@@ -62,7 +79,8 @@ int main(void) {
   r = fclonefileat(fd, AT_FDCWD, "/tmp/clone-test/copy", 0);
   rs = stat("/tmp/clone-test/copy", &b);
   printf("by descriptor: %d; size %lld\n", r, (long long)b.st_size);
-  bad += r || rs || b.st_size != a.st_size;
+  bad += r || rs || b.st_size != a.st_size || b.st_mtime != times[1].tv_sec ||
+         b.st_mtimespec.tv_nsec != times[1].tv_usec * 1000;
   close(fd);
 
   // WebKit counts the body once on restart if the hash still has record links.

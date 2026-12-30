@@ -31,6 +31,7 @@ export const pages = [
   { src: 'tests/abi/README.md', id: 'abi-tests', label: 'ABI tests', about: "The ABI tests: programs run on both a Mac's XNU and Carryseed's kernel, whose records must agree, and how to add one." },
   { src: 'docs/how-it-works.md', id: 'how-it-works', label: 'How it works', about: "How Carryseed runs Apple's unmodified iOS on a Mac without CPU emulation: a Linux VM, a stand-in for XNU, and the Mac's GPU through Metal." },
   { src: 'docs/mac-architecture.md', id: 'mac-architecture', label: 'Architecture on the Mac', about: 'The pieces of Carryseed on the Mac and how they connect: the app, the VM, the kernel stand-in, display, input and sound.' },
+  { src: 'docs/layers.md', id: 'layers', label: 'Layers and iDroid backports', about: 'How Carryseed divides responsibilities across five layers and reviews individual upstream changes each week.' },
   { src: 'docs/architecture.md', id: 'architecture', label: 'ikernel internals (iDroid)', about: "ikernel's internals, from iDroid: traps, BSD calls, Mach IPC, VM, IOKit and the shared kernel state." },
   { src: 'docs/mac-gpu.md', id: 'mac-gpu', label: 'The Mac GPU path', about: "How iOS's Metal reaches the Mac's GPU in Carryseed." },
   { src: 'docs/metal-backend-plan.md', id: 'metal-backend', label: 'The Metal backend', about: "The plan, now done, for the Metal backend that drives the Mac's GPU directly (0.3)." },

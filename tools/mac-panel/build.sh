@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 
+case "${1:-}" in
+    --lab) export CARRYSEED_IKERNEL=local CARRYSEED_LAB_BUILD=1; set -- -D CARRYSEED_LAB ;;
+    "") unset CARRYSEED_LAB_BUILD; set -- ;;
+    *) echo "usage: $0 [--lab]" >&2; exit 2 ;;
+esac
 . "$(dirname -- "$0")/build-profile.sh"
 MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$source_dir/Info.plist")
 export MACOSX_DEPLOYMENT_TARGET
@@ -33,7 +38,7 @@ if [ -n "${GPU_SIGN_IDENTITY:-}" ]; then
     codesign --force --options runtime --timestamp --sign "$GPU_SIGN_IDENTITY" "$helper"
 fi
 printf 'let bridgeHelperDigest = "%s"\n' "$(shasum -a 256 < "$helper" | cut -d ' ' -f 1)" > "$module_cache/BridgeDigest.swift"
-swiftc -O "$source_dir/Profile.swift" -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" -framework AVFoundation -framework WebKit -module-cache-path "$module_cache" \
+swiftc "$@" -O "$source_dir/Profile.swift" -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" -framework AVFoundation -framework WebKit -module-cache-path "$module_cache" \
     "$source_dir/NetworkBridge.swift" "$module_cache/BridgeDigest.swift" \
     "$source_dir/DeviceChrome.swift" "$source_dir/Models.swift" "$source_dir/Devices.swift" "$source_dir/Snapshots.swift" "$source_dir/SnapshotsWindow.swift" "$source_dir/HomeWindow.swift" \
     "$source_dir/DeviceFiles.swift" "$source_dir/FilesWindow.swift" "$source_dir/AppStoreWindow.swift" "$source_dir/StoreCompatibility.swift" \
@@ -116,3 +121,6 @@ if [ -n "${CARRYSEED_RUNTIME:-}" ]; then
     "$source_dir/prepare-runtime.sh"
 fi
 codesign -f -s - --entitlements "$source_dir/Carryseed.entitlements" "$bundle"
+if [ "${CARRYSEED_LAB_BUILD:-}" = 1 ]; then
+    git -C "$repo_dir" rev-parse HEAD > "$output_dir/lab.commit"
+fi

@@ -467,9 +467,14 @@ int new_backing(uint64_t len, int* index, bool immutable, Ledger ledger = Ledger
     return -1;
   }
   char p[path::kMax + 64];
-  mkdir(path::shm_dir(), 0777);
   file_of(idx, p, sizeof p);
-  int fd = open(p, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  constexpr int kFlags = O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC;
+  int fd = open(p, kFlags, 0600);
+  if (fd < 0 && errno == ENOENT) {
+    // A peer may create the directory first. Let the single retry decide.
+    mkdir(path::shm_dir(), 0777);
+    fd = open(p, kFlags, 0600);
+  }
   if (fd < 0 || ftruncate(fd, static_cast<off_t>(len)) != 0) {
     logf("ikernel: memory entry %d of %llu bytes: %s", idx, (unsigned long long)len, strerror(errno));
     if (fd >= 0) close(fd);

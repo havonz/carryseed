@@ -3,8 +3,9 @@
 # fwprep and the service (docker/entrypoint.sh, started by vm/init). Contains no Apple firmware: on
 # first start entrypoint.sh downloads the required IPSW members into /data.
 
-FROM gcc:14 AS ikernel-builder
+FROM gcc:14 AS compiler
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake ninja-build && rm -rf /var/lib/apt/lists/*
+FROM compiler AS ikernel-builder
 WORKDIR /src
 COPY CMakeLists.txt ./
 COPY kernel ./kernel

@@ -128,6 +128,7 @@ Load only the document that matches your current task:
 
 | When your task involves… | Read |
 | --- | --- |
+| Layer boundaries, reviewing and importing individual iDroid changes | [docs/layers.md](docs/layers.md) |
 | `kernel/` internals, file-by-file breakdown, panel/audio links, `fwprep` pipeline | [docs/architecture.md](docs/architecture.md) |
 | Building the app from scratch | [docs/vm.md](docs/vm.md) |
 | Host-side `work/` firmware layout, `fwprep` CLI | [docs/building.md](docs/building.md) |

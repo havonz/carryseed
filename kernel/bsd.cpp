@@ -768,6 +768,21 @@ Sys do_ioctl_termios(int fd, uint32_t req, uint64_t arg) {
   return tcsetattr(fd, act, &lt) == 0 ? Sys::ok() : Sys::fail(d::err(errno));
 }
 
+// TIOCGETD and TIOCSETD: Darwin's TTYDISC (0) is Linux's N_TTY, the only line
+// discipline a host pty has. stty asks for it before changing terminal modes.
+Sys do_ioctl_ldisc(int fd, uint32_t req, uint64_t arg) {
+  if (!arg || !vm::range_in_guest(arg, 4)) return Sys::fail(d::EFAULT_);
+  struct termios lt{};
+  if (tcgetattr(fd, &lt) != 0) return Sys::fail(d::err(errno));
+  if (req == 0x4004741au) {  // TIOCGETD
+    int32_t ldisc = 0;       // TTYDISC
+    return copy_out(arg, &ldisc, sizeof ldisc) ? Sys::ok() : Sys::fail(d::EFAULT_);
+  }
+  int32_t ldisc = 0;
+  if (!copy_in(&ldisc, arg, sizeof ldisc)) return Sys::fail(d::EFAULT_);
+  return ldisc == 0 ? Sys::ok() : Sys::fail(d::ENXIO_);
+}
+
 Sys do_getdirentries64(const uint64_t* a) {
   int64_t base = 0;
   int e = 0;
@@ -1838,6 +1853,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const int fd = static_cast<int>(a[0]);
       if (req == 0x40487413u || req == 0x80487414u || req == 0x80487415u || req == 0x80487416u)
         return do_ioctl_termios(fd, req, a[2]);
+      if (req == 0x4004741au || req == 0x8004741bu)  // TIOCGETD, TIOCSETD
+        return do_ioctl_ldisc(fd, req, a[2]);
       if (req == 0x40087468u)  // TIOCGWINSZ
         return host(ioctl(fd, 0x5413, gp<void>(a[2])));
       if (req == 0x80087467u)  // TIOCSWINSZ
@@ -1985,8 +2002,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
 
     case B_mmap: return do_mmap(a);
     case B_munmap: {
+      // A length of nothing is EINVAL, as an address off a page is: XNU unmaps no empty range.
       uint64_t addr = a[0], len = vm::round_up(a[1]);
-      if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
+      if (!a[1] || (addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
       vm::release(addr, len);
       return Sys::ok();
     }
@@ -2152,13 +2170,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // inert control sockets, fileports) at high numbers (>= 900, 2000+), and lowering
       // the hard limit in an unprivileged process would permanently break them.
       static std::atomic<uint64_t> g_nofile_cur{~0ull}, g_nofile_max{~0ull};
+      // No limit is RLIM_INFINITY on both sides, which Darwin spells INT64_MAX and Linux
+      // ~0: as Linux's, a guest reads a limit of -1 (V8 CHECKs RLIMIT_DATA's is not).
+      constexpr uint64_t kDarwinInfinity = 0x7fffffffffffffffull;
       if (n == B_setrlimit) {
         memcpy(&rl, gp<uint8_t>(a[1]), 16);
-        if (r == RLIMIT_NOFILE) {
+        if (r == RLIMIT_NOFILE) {  // kept as the guest gave them
           g_nofile_cur.store(rl.rlim_cur, std::memory_order_relaxed);
           g_nofile_max.store(rl.rlim_max, std::memory_order_relaxed);
           return Sys::ok();
         }
+        if (rl.rlim_cur >= kDarwinInfinity) rl.rlim_cur = RLIM_INFINITY;
+        if (rl.rlim_max >= kDarwinInfinity) rl.rlim_max = RLIM_INFINITY;
         setrlimit(r, &rl);  // best effort
         return Sys::ok();
       }
@@ -2172,6 +2195,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
       }
       if (getrlimit(r, &rl) != 0) return Sys::fail(d::err(errno));
+      if (rl.rlim_cur >= kDarwinInfinity) rl.rlim_cur = kDarwinInfinity;
+      if (rl.rlim_max >= kDarwinInfinity) rl.rlim_max = kDarwinInfinity;
       memcpy(gp<uint8_t>(a[1]), &rl, 16);
       return Sys::ok();
     }

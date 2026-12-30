@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <vector>
 #include <cerrno>
@@ -464,6 +465,17 @@ bool persistent_edge(uint16_t flags) {
 
 constexpr int kEdgeFdMin = 900;
 uint64_t edge_generation;
+int arm_edge(int i, int fd, int op) {
+  Knote& k = g_knotes[i];
+  epoll_event ev{};
+  ev.events = epoll_events(k) | EPOLLET;
+  ev.data.u64 = (1ull << 63) | (++edge_generation << 16) | i;
+  if (epoll_ctl(g_epoll, op, fd, &ev) < 0) return d::err(errno);
+  k.edge_fd = fd;
+  k.edge_token = ev.data.u64;
+  return 0;
+}
+
 int register_edge(int i, int fd) {
   Knote& k = g_knotes[i];
   mark_tracked_fd(fd);
@@ -475,13 +487,7 @@ int register_edge(int i, int fd) {
     k.edge_token = 0;
     return 0;
   }
-  epoll_event ev{};
-  ev.events = epoll_events(k) | EPOLLET;
-  ev.data.u64 = (1ull << 63) | (++edge_generation << 16) | i;
-  if (epoll_ctl(g_epoll, EPOLL_CTL_ADD, fd, &ev) < 0) return d::err(errno);
-  k.edge_fd = fd;
-  k.edge_token = ev.data.u64;
-  return 0;
+  return arm_edge(i, fd, EPOLL_CTL_ADD);
 }
 
 int watch_edge(int i) {
@@ -730,12 +736,13 @@ void proc_check(int i) {
   bool exited;
   int32_t status;
   uint32_t notes = 0;
-  if (!proc::event_state(static_cast<int32_t>(k.kev.ident), &execs, &forks, &exited, &status, true)) {
+  if (proc::event_state(static_cast<int32_t>(k.kev.ident), &execs, &forks, &exited, &status, true)) {
+    if (execs != k.p_execs) { notes |= NOTE_EXEC; k.p_execs = execs; }
+    if (forks != k.p_forks) { notes |= NOTE_FORK; k.p_forks = forks; }
+  } else {
     exited = true;  // reaped meanwhile
     status = k.p_status;
   }
-  if (execs != k.p_execs) { notes |= NOTE_EXEC; k.p_execs = execs; }
-  if (forks != k.p_forks) { notes |= NOTE_FORK; k.p_forks = forks; }
   if (exited && !(k.p_pending & NOTE_EXIT) && !(k.kev.flags & EV_EOF)) { notes |= NOTE_EXIT; k.p_status = status; }
   notes &= (k.kev.fflags | NOTE_EXIT);  // exit is always reported
   if (!notes) return;
@@ -1138,6 +1145,14 @@ int apply(int kq, const Kev& c) {
   }
   // Modify an existing knote.
   Knote& k = g_knotes[i];
+  // XNU samples readiness again on an explicit enable or re-add, even
+  // after EV_CLEAR consumed the last edge. Re-poll only this filter's
+  // duplicate and retire any event already in flight under the old token.
+  bool recheck = (c.flags & EV_ENABLE) || (k.enabled && (c.flags & EV_ADD));
+  if (recheck && !(c.flags & EV_DISABLE) && k.edge_token && !k.active &&
+      (!(c.flags & EV_ADD) || persistent_edge(c.flags))) {
+    if (int err = arm_edge(i, k.edge_fd, EPOLL_CTL_MOD)) return err;
+  }
   if (c.flags & EV_ADD) {
     if ((c.filter == EVFILT_READ || c.filter == EVFILT_WRITE) &&
         persistent_edge(c.flags) != persistent_edge(k.kev.flags)) {
@@ -1243,6 +1258,17 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         int listening = 0;
         socklen_t len = sizeof listening;
         avail = !getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &len) && listening ? 1 : 0;
+      }
+      // EVFILT_WRITE reports the space a socket can accept. Linux includes
+      // bookkeeping in SO_SNDBUF. Subtract outstanding bytes from the payload
+      // estimate, retaining a positive lower bound for a writable socket.
+      if (k.kev.filter == EVFILT_WRITE && !(out->flags & EV_EOF)) {
+        int capacity = 0, queued = 0;
+        socklen_t len = sizeof capacity;
+        if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &capacity, &len) == 0) {
+          if (ioctl(fd, TIOCOUTQ, &queued) < 0) queued = 0;
+          avail = std::max(1, capacity / 2 - std::max(queued, 0));
+        }
       }
       out->data = avail;
       k.active = false;
@@ -2259,8 +2285,8 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
     timeout_ns = ts[0] * 1000000000 + ts[1];
   }
   struct timespec deadline;
-  clock_gettime(CLOCK_MONOTONIC, &deadline);
   if (timeout_ns > 0) {
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
     deadline.tv_sec += timeout_ns / 1000000000;
     deadline.tv_nsec += timeout_ns % 1000000000;
     if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }

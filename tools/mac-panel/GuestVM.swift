@@ -248,8 +248,12 @@ final class GuestVM: NSObject {
 
     init(device: Device) {
         self.device = device
+        #if CARRYSEED_LAB
+        log = device.disk.deletingLastPathComponent().appendingPathComponent("vm.log")
+        #else
         let logs = URL.homeDirectory.appendingPathComponent("Library/Logs/\(carryseedFolder)")
         log = (device.legacy ? logs : logs.appendingPathComponent(device.id)).appendingPathComponent("vm.log")
+        #endif
     }
 
     private let gpuBin = Bundle.main.resourceURL?.appendingPathComponent("gpu/bin")
@@ -597,11 +601,18 @@ private final class GPUBoot {
             vm.environment = env
             vm.executableURL = bin.appendingPathComponent("krun-vm")
             // Two 1 GiB huge pages (the GPU region, the surface RAM) come out of the guest's RAM.
+            #if CARRYSEED_LAB
+            let root = disk.deletingLastPathComponent().appendingPathComponent("rootfs.img")
+            guard ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"] == disk.deletingLastPathComponent().path,
+                  FileManager.default.isReadableFile(atPath: root.path) else { return "Missing lab image" }
+            #else
+            let root = resources.appendingPathComponent("rootfs.img")
+            #endif
             vm.arguments = [
                 bin.deletingLastPathComponent().appendingPathComponent("lib/libkrun.dylib").path,
                 bin.appendingPathComponent("gpu-host").path,
                 resources.appendingPathComponent("Image").path,
-                resources.appendingPathComponent("rootfs.img").path,
+                root.path,
                 disk.path, sockets, String(cpu), String(memory + 2048), log.path,
             ]
             let output = try FileHandle.createLog(hostLog)
