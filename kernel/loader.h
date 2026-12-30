@@ -54,6 +54,7 @@ int map_dylinker(const char* guest_path, Image* out);
 void rewrite_tpidrro(uint64_t addr, uint64_t len);
 // Maps a thin or fat arm64/arm64e MH_EXECUTE. Returns 0 or a Darwin errno.
 int map_executable(const char* guest_path, Image* out);
+int check_executable(const char* guest_path, bool scripts);
 
 // Allocates the main thread's stack and writes KernelArgs:
 //   [mh] [argc] argv... 0 envp... 0 apple... 0

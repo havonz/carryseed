@@ -29,7 +29,10 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string_view>
+#include <string>
+#include <vector>
 
 #include "commpage.h"
 #include "crashreport.h"
@@ -1306,6 +1309,105 @@ static bool begin_exec(char** argv, char** envp) {
   return true;
 }
 
+// Resolve file actions in order before modifying a live process. In
+// particular SETEXEC cannot roll back thread retirement or overwritten fds.
+// Hold each open file once (O_CREAT|O_EXCL, FIFOs), outside the guest range.
+struct ExecFiles {
+  struct Change { int target, source; };
+  std::vector<Change> changes;
+  std::vector<int> held;
+  std::string cwd;
+
+  ~ExecFiles() { for (int fd : held) close(fd); }
+
+  int prepare(uint64_t fa) {
+    if (!vm::range_in_guest(fa, 8)) return d::EFAULT_;
+    int count;
+    memcpy(&count, reinterpret_cast<const void*>(fa + 4), 4);
+    if (count < 0 || count > 256) return d::EINVAL_;
+    if (count && !vm::range_in_guest(fa + 8, count * 1040)) return d::EFAULT_;
+    for (int i = 0; i < count; ++i) {
+      const auto* act = reinterpret_cast<const uint8_t*>(fa + 8 + i * 1040);
+      int type, fd, target;
+      memcpy(&type, act, 4);
+      memcpy(&fd, act + 4, 4);
+      target = fd;
+      if (type == 2 || type == 4) memcpy(&target, act + 8, 4);
+      const char* base = cwd.empty() ? nullptr : cwd.c_str();
+      if (type == 5) {  // CHDIR
+        char hp[path::kMax], gp[path::kMax];
+        if (int e = path::resolve(reinterpret_cast<const char*>(act + 8), true, hp, gp, base)) return e;
+        struct stat st;
+        if (stat(hp, &st) < 0) return d::err(errno);
+        if (!S_ISDIR(st.st_mode)) return d::ENOTDIR_;
+        if (access(hp, X_OK)) return d::err(errno);
+        cwd = gp;
+        continue;
+      }
+      if (target < 0 || target >= fileport::kPrivate || is_kernel_fd(target)) return d::EBADF_;
+      int source = -1;
+      if (type == 0 || type == 4) {
+        int got;
+        if (type == 0) {  // OPEN
+          int flags;
+          uint16_t mode;
+          memcpy(&flags, act + 8, 4);
+          memcpy(&mode, act + 12, 2);
+          const char* name = reinterpret_cast<const char*>(act + 14);
+          char hp[path::kMax];
+          if (int e = path::resolve(name, !(flags & (d::O_NOFOLLOW_ | d::O_SYMLINK_)), hp, nullptr, base))
+            return e;
+          int host_flags = d::open_flags_to_linux(flags, hp);
+          if (path::has_nofollow_prefix(name)) host_flags |= O_NOFOLLOW;
+          got = open(hp, host_flags | O_CLOEXEC, mode);
+          if (got < 0) return d::err(errno);
+        } else {  // FILEPORT_DUP2: the name belongs to the caller.
+          uint64_t key = 0;
+          if (ipc::kobject_of(static_cast<uint32_t>(fd), &key) != mig::Kobj::kFileport) return d::EBADF_;
+          got = fileport::copy(key);
+          if (got < 0) return d::EBADF_;
+        }
+        source = fcntl(got, F_DUPFD_CLOEXEC, fileport::kPrivate);
+        int err = errno;
+        close(got);
+        if (source < 0) return d::err(err);
+        held.push_back(source);
+      } else if (type == 2 || type == 3) {  // DUP2 or INHERIT
+        if (fd < 0 || fd >= fileport::kPrivate || is_kernel_fd(fd)) return d::EBADF_;
+        bool open = fcntl(fd, F_GETFD) >= 0;
+        for (auto it = changes.rbegin(); it != changes.rend(); ++it) {
+          if (it->target == fd) { open = it->source >= 0; break; }
+        }
+        if (!open) return d::EBADF_;
+        source = fd;
+      } else if (type != 1) {
+        ILOG(kMissing, "posix_spawn file action %d", type);
+        continue;
+      }
+      changes.push_back({target, source});
+    }
+    return 0;
+  }
+
+  void apply(bool* keep) {
+    if (!cwd.empty() && path::chdir(cwd.c_str())) _exit(127);
+    for (auto [fd, source] : changes) {
+      if (fd < 1024) keep[fd] = source >= 0;
+      if (source == fd) {
+        int flags = fcntl(fd, F_GETFD);
+        if (flags < 0 || fcntl(fd, F_SETFD, flags & ~FD_CLOEXEC) < 0) _exit(127);
+        continue;
+      }
+      if (source >= 0 && dup2(source, fd) < 0) _exit(127);
+      if (source >= 0 && source < fileport::kPrivate) kevent::fd_duplicated(source, fd);
+      else kevent::fd_gone(fd);
+      trap::net_fd_closed(fd);
+      if (source < 0) close(fd);
+      else if (source < fileport::kPrivate) trap::necp_duplicated(source, fd);
+    }
+  }
+};
+
 // posix_spawn(pid_t* pid, const char* path, struct _posix_spawn_args_desc* adesc,
 //             char** argv, char** envp)
 trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
@@ -1394,7 +1496,15 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     }
   }
   bool setexec = flags & 0x40;
-  if (setexec && have_persona) return trap::Sys::fail(d::ENOTSUP_);
+  std::optional<ExecFiles> files;
+  if (setexec) {
+    // IPC relies on the process persona remaining fixed once published.
+    if (have_persona) return trap::Sys::fail(d::ENOTSUP_);
+    if (int e = loader::check_executable(gpath, g_sileo_enabled)) return trap::Sys::fail(e);
+    if (fa) {
+      if (int e = files.emplace().prepare(fa)) return trap::Sys::fail(e);
+    }
+  }
   const bool want_setpgroup = (flags & 0x02) && !(flags & 0x400);
   if (want_setpgroup) {
     if (spawn_pgroup < 0) return trap::Sys::fail(d::EINVAL_);
@@ -1580,9 +1690,11 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     guest_signals_on_fork(current_thread());
     trap::necp_reset(trap::NecpReset::Spawn);
   }
-  // File actions.
-  bool keep[1025] = {};
-  if (fa) {
+  bool keep[1024] = {};
+  if (files) {
+    files->apply(keep);
+    files.reset();  // exec_image never returns to run local destructors.
+  } else if (fa) {
     int count;
     memcpy(&count, reinterpret_cast<uint8_t*>(fa) + 4, 4);
     for (int i = 0; i < count && i < 256; ++i) {
@@ -1607,7 +1719,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         keep[nfd] = true;
         if (got != nfd) {
           if (dup2(got, nfd) >= 0) {
-            if (setexec) kevent::fd_gone(nfd);
             trap::net_fd_closed(nfd);
           }
           close(got);
@@ -1622,7 +1733,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         if (nfd >= 0 && nfd < 1024) keep[nfd] = true;
       } else if (fd >= 0 && fd < 1024 && type != 1) keep[fd] = true;
       if (type == 1) {
-        if (setexec) kevent::fd_gone(fd);
         trap::net_fd_closed(fd);
       }
       switch (type) {
@@ -1639,7 +1749,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
             int nfd = open(hp, lflags, mode);
             if (nfd >= 0 && nfd != fd) {
               if (dup2(nfd, fd) >= 0) {
-                if (setexec) kevent::fd_gone(fd);
                 trap::net_fd_closed(fd);
               }
               close(nfd);
@@ -1652,7 +1761,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
           int nfd;
           memcpy(&nfd, act + 8, 4);
           if (dup2(fd, nfd) >= 0 && fd != nfd) {
-            if (setexec) kevent::fd_duplicated(fd, nfd);
             trap::net_fd_closed(nfd);
             trap::necp_duplicated(fd, nfd);
           }
@@ -1767,6 +1875,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   const char* gpath = reinterpret_cast<const char*>(a[0]);
   if (int e = path::resolve(gpath, true, hpath)) return trap::Sys::fail(e);
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
+  if (int e = loader::check_executable(gpath, g_sileo_enabled)) return trap::Sys::fail(e);
   char path_copy[1024];
   snprintf(path_copy, sizeof path_copy, "%s", gpath);
   char** argv = copy_strings(a[1]);

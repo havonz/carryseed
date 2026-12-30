@@ -23,7 +23,10 @@ everything lives in the repository. How this runs on the Mac (the VM, the GPU, t
   exit. A handler can still finish asynchronously. Existing observers can
   read the final status after reaping from a bounded history indexed by PID.
 - **Replacing a process image.** `execve` and `POSIX_SPAWN_SETEXEC` stop new guest
-  thread creation and wait for all guest threads except the caller to retire. A
+  thread creation and wait for all guest threads except the caller to retire.
+  Before this point the loader checks the image header and command table.
+  SETEXEC stages file actions in order so a failed open or descriptor lookup
+  leaves the old threads, working directory and descriptor table intact. A
   private host signal interrupts waiting threads. A thread in a kernel operation
   finishes its cleanup before exiting. Host event watchers survive exec and
   drop their old registrations. A forked child starts without those watchers.

@@ -4,6 +4,7 @@
 // discard those threads and hide an incomplete exec implementation.
 #include <dispatch/dispatch.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <mach/mach.h>
 #include <pthread.h>
 #include <signal.h>
@@ -113,7 +114,22 @@ int main(int argc, char **argv) {
   if (step == 2) {
     posix_spawnattr_t attr;
     if (posix_spawnattr_init(&attr) || posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETEXEC)) return 11;
-    posix_spawn(NULL, argv[0], NULL, &attr, av, environ);
+    // A later failure must leave earlier close/open actions unapplied, and
+    // must not retire the threads still executing this image.
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) ||
+        posix_spawn_file_actions_addclose(&actions, pipes[1]) ||
+        posix_spawn_file_actions_addopen(&actions, pipes[1], "/dev/null", O_RDONLY, 0) ||
+        posix_spawn_file_actions_addopen(&actions, 0, "/usr/local/bin/no-such-input", O_RDONLY, 0)) return 13;
+    int error = posix_spawn(NULL, argv[0], &actions, &attr, av, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (error != ENOENT || (fcntl(pipes[1], F_GETFL) & O_ACCMODE) != O_WRONLY) return 14;
+    before = atomic_load(&ticks);
+    usleep(10000);
+    if (before == atomic_load(&ticks)) return 15;
+    if (posix_spawn_file_actions_init(&actions) ||
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)) return 16;
+    posix_spawn(NULL, argv[0], &actions, &attr, av, environ);
     return 12;
   }
   if (step == 1) {

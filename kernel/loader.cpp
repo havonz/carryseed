@@ -753,16 +753,22 @@ void rewrite_tpidrro(uint64_t addr, uint64_t len) {
   }
 }
 
-static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+static int map_macho(const char* guest_path, uint32_t filetype, Image* out, bool scripts = false) {
   char host[path::kMax];
   if (int e = path::resolve(guest_path, true, host)) return e;
-  int fd = open(host, O_RDONLY | O_CLOEXEC);
+  int fd = open(host, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return darwin::err(errno);
   struct stat st;
-  fstat(fd, &st);
+  if (fstat(fd, &st)) { int e = errno; close(fd); return darwin::err(e); }
+  if (!S_ISREG(st.st_mode)) { close(fd); return darwin::EACCES_; }
   uint64_t base = 0, limit = st.st_size > 0 ? static_cast<uint64_t>(st.st_size) : 0;
   uint8_t fat[8];
-  if (pread(fd, fat, 8, 0) == 8) {
+  ssize_t prefix = pread(fd, fat, sizeof fat, 0);
+  if (!out && scripts && prefix >= 2 && fat[0] == '#' && fat[1] == '!') {
+    close(fd);
+    return 0;
+  }
+  if (prefix == sizeof fat) {
     uint32_t magic = be32(fat);
     if (magic == 0xCAFEBABE || magic == 0xCAFEBABF) {
       bool wide = magic == 0xCAFEBABF;
@@ -815,6 +821,16 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   uint8_t* cmds = command_bytes.data();
   if (pread(fd, cmds, sizeofcmds, static_cast<off_t>(base) + macho::kHeaderSize) !=
       static_cast<ssize_t>(sizeofcmds)) { close(fd); return 8; }
+  if (!out) {
+    close(fd);
+    for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
+      uint32_t cmd;
+      uint32_t bytes = macho::command_at(cmds, sizeofcmds, off, &cmd);
+      if (!bytes) return 8;
+      off += bytes;
+    }
+    return 0;
+  }
   uint64_t mh = 0, entry = 0;
   uint32_t platform = 2;
   const long host_page = sysconf(_SC_PAGESIZE);
@@ -943,6 +959,8 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   return 0;
 }
 
+// Reject a bad image while the calling process can still resume its old threads.
+int check_executable(const char* guest_path, bool scripts) { return map_macho(guest_path, 2, nullptr, scripts); }
 int map_executable(const char* guest_path, Image* out) { return map_macho(guest_path, 2, out); }
 int map_dylinker(const char* guest_path, Image* out) { return map_macho(guest_path, 7, out); }
 
