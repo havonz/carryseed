@@ -10,7 +10,7 @@ again on 0.4.0: all 49 open, none crashes, and none takes the Home Screen down (
 opening Contacts restarted iOS).
 
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
-App Store (opens, but says "Cannot Connect"; no Apple Account), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
+App Store (without the optional Apple Account package, opens but says "Cannot Connect"), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
 Clock, Compass (heading from Settings > Device), Contacts, FaceTime (asks for an Apple Account), Feedback, Files, Find My (asks to
 sign in), Fitness, Freeform, Games (opens; its service needs an account), Health, Home, Magnifier (no camera), Mail (add an account),
 Maps, Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote, Safari, Settings, Shortcuts, Stocks, Tips, Translate, TV, Voice Memos, Wallet, Watch,
@@ -81,6 +81,13 @@ Measure and Apple Vision Pro open; Measure has no camera depth to measure with.
 work (checked on 0.2.4). On 0.2.9 these open to their first screen: WeChat, QQ, Weibo,
 Xiaohongshu, X, Reddit, Obsidian, Goodnotes, Runestone, One Markdown, Remoboard, the game
 Foxwick and World Clock. Flutter apps work (Weibo and World Clock are built with it).
+In a later iPhone Duo test, App Store installs of ScriptWidget 27.2.11 and Runestone 1.6.2
+completed with full plaintext verification and appeared on the Home Screen. ScriptWidget
+showed "Library Unavailable" and crashed; its guest log reported an invalid persona for its
+App Group container. Runestone remained on a blank first screen. The tested versions have
+not passed app runtime acceptance; the older ScriptWidget result above is version-specific.
+An App Store install of iVim 2.55 completed the same verification and opened its Vim buffer
+on iPhone Duo after the notification prompt was dismissed. Editor input was not verified.
 App extensions work: widgets from installed apps appear in the widget gallery and on the Home
 Screen (Weibo's, for one), and an app shares its App Group container and keychain access group
 with its extensions. They keep the entitlements of a signed `.ipa`; an unsigned one gets only
@@ -180,6 +187,10 @@ Also known:
   stop at their welcome or sign-in screen or say they cannot connect. It has
   no Apple Account, App Store, packages or tweaks (apps can be installed since 0.12.3), no HDMI television's
   settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
+  On a fresh tvOS 27.3 device with Carryseed 0.16.6, Settings showed the Carryseed Wi-Fi network
+  and an IPv4 address, and a small tvOS app fetched Apple's public connectivity page over HTTPS
+  with HTTP 200, including after a cold restart. The Apple TV app still said to check the Internet
+  connection before sign-in; that message alone does not show that the device's network is offline.
   Until 0.10.35 Photos' and Podcasts' tiles on the Home Screen were black while they had the
   focus: tvOS draws those two live, with a part of iOS that Carryseed kept off the GPU.
   Until 0.10.39 trailers and other streamed video did not start (the Apple TV app showed their
@@ -381,9 +392,17 @@ Also known:
   with 0.6.9 a device moves its removable system apps once, to where iOS can delete them.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
-- No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
-- Encrypted App Store apps do not run; install unencrypted `.ipa` files. Since 0.2.9 Carryseed
-  says so and does not install them.
+- Apple Account sign-in is not built in. With the separate, optional
+  [`moderntweaks/iauth`](https://github.com/moderntweaks/iauth) package, sign-in and App Store
+  Today/Search browsing worked on a RootHide iPhone Duo in 0.16.7. App Store downloads and
+  purchases, iCloud sync, FaceTime and iMessage have not been verified; see
+  [platform checks](docs/apple-auth-platforms.md).
+- Encrypted App Store apps do not run through the ordinary `.ipa` installer. Since 0.2.9 Carryseed
+  says so and does not install them. The optional Mac-side App Store window can prepare a free
+  iPhone or iPad app with IPATOOL-RS and installs it only after plaintext verification. During 0.17.1 testing,
+  iVim 2.55 installed and launched on iPhone 14, iPhone Duo and iPad mini, including after a
+  reboot. Reinstalling the same version on Duo preserved a test document. This does not cover
+  upgrades between different Store versions or downloads inside the guest App Store.
 
 ## How to report
 

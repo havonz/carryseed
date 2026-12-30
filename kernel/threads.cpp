@@ -124,6 +124,7 @@ struct Worker {
   Request req{};
   Worker* next_idle = nullptr;
   uint64_t serving_wl = 0;
+  bool owns_manager = false;
   bool constrained = false;  // counted in g_constrained while it runs its request
 };
 
@@ -163,7 +164,7 @@ uint32_t upcall_from_priority(uint64_t pp) {
 // events go below the pthread_t, their message data below them (xnu's layout), and
 // `changes` (from THREAD_KEVENT_RETURN) are applied first. Returns false when a KEVENT
 // upcall finds nothing to deliver.
-bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64_t changes = 0,
+bool wq_regs(Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64_t changes = 0,
              int nchanges = 0) {
   uint64_t self = w.stack_base + kWqStackSize + vm::kPage + kPthreadTOffset;
   GuestRegs r{};
@@ -182,10 +183,10 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
     int n = kevent::workloop_collect(id, changes, nchanges, list, data, kKeventDataSize, &left,
                                      reuse && w.serving_wl == id, w.port);
     if (n <= 0) {
-      const_cast<Worker&>(w).serving_wl = 0;
+      w.serving_wl = 0;
       return false;
     }
-    const_cast<Worker&>(w).serving_wl = id;
+    w.serving_wl = id;
     r.x[3] = list;
     r.x[5] = static_cast<uint64_t>(n);
     r.sp = (data + left) & ~15ull;
@@ -196,9 +197,9 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
     uint64_t left = 0;
     int n;
     if (manager) {
-      // The event manager is exclusive: the thread that holds it (serving_wl == ~0)
+      // The event manager is exclusive. The thread that holds it
       // keeps it until a collection finds nothing; others deliver nothing.
-      if (w.serving_wl != ~0ull) {
+      if (!w.owns_manager) {
         bool expected = false;
         if (!g_manager_busy.compare_exchange_strong(expected, true)) {
           // The busy manager rescans when it finishes; this request is spent (left set,
@@ -207,11 +208,11 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
           return false;
         }
       }
-      const_cast<Worker&>(w).serving_wl = ~0ull;  // marks the manager thread
+      w.owns_manager = true;
       g_kevent_requested[1].store(false);
       n = kevent::workq_collect(changes, nchanges, list, data, kKeventDataSize, &left, true);
       if (n <= 0) {
-        const_cast<Worker&>(w).serving_wl = 0;
+        w.owns_manager = false;
         g_manager_busy.store(false);
         if (kevent::workq_pending(true)) kevent_request(true);
         return false;
@@ -321,6 +322,49 @@ Worker* worker_of(uint32_t port) {
   return nullptr;
 }
 
+// Under g_wq_lock. Preserve FIFO order among requests eligible for admission.
+bool take_pending(Request& out) {
+  for (int i = 0; i < g_npending; ++i) {
+    if (is_constrained(g_pending[i]) && g_constrained >= kMaxConstrained) continue;
+    out = g_pending[i];
+    for (int k = i + 1; k < g_npending; ++k) g_pending[k - 1] = g_pending[k];
+    --g_npending;
+    return true;
+  }
+  return false;
+}
+
+// A worker may exit via bsdthread_terminate instead of returning to the pool.
+// Only the running worker itself can retire. Its port must still be live.
+// Called with g_wq_lock held.
+bool unlink_worker(uint32_t port) {
+  if (!port) return false;
+  for (int i = 0; i < g_nworkers; ++i) {
+    Worker* w = g_workers[i];
+    if (w->port != port) continue;
+    g_workers[i] = g_workers[--g_nworkers];
+    g_workers[g_nworkers] = nullptr;
+    if (w->constrained) --g_constrained;
+    if (w->owns_manager) g_manager_busy.store(false);
+    delete w;
+    return true;
+  }
+  return false;
+}
+
+void worker_exit(uint32_t port) {
+  {
+    Hold h(g_wq_lock);
+    // During exec, retire the worker but leave requests alone. The old
+    // pool is discarded only after all peers have stopped.
+    if (!unlink_worker(port) || g_executing) return;
+    Request next{};
+    if (take_pending(next)) start_worker(next);
+  }
+  // kevent may take the workqueue lock when delivering a manager event.
+  if (!g_manager_busy.load() && kevent::workq_pending(true)) kevent_request(true);
+}
+
 // Blocks until start_worker hands this worker a request (w->req).
 void park_until_request(Worker* w) {
   {
@@ -329,15 +373,9 @@ void park_until_request(Worker* w) {
       --g_constrained;
       w->constrained = false;
     }
-    // A waiting request this thread may run: take it instead of parking.
-    for (int i = 0; i < g_npending; ++i) {
-      bool c = is_constrained(g_pending[i]);
-      if (c && g_constrained >= kMaxConstrained) continue;
-      w->req = g_pending[i];
-      for (int k = i + 1; k < g_npending; ++k) g_pending[k - 1] = g_pending[k];
-      --g_npending;
-      if (c) ++g_constrained;
-      w->constrained = c;
+    if (take_pending(w->req)) {
+      w->constrained = is_constrained(w->req);
+      if (w->constrained) ++g_constrained;
       return;
     }
     w->wake.store(0);
@@ -532,6 +570,7 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
 
 // bsdthread_terminate(stackaddr, size, kthport, sem)
 trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a) {
+  worker_exit(c.th->thread_port);
   if (a[0] && a[1]) vm::deallocate(a[0], a[1]);
   if (a[3]) ipc::semaphore_signal(static_cast<uint32_t>(a[3]), false);
   // The thread is gone: so is its port, and the right libpthread kept for it (a[2]) is

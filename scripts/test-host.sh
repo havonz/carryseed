@@ -28,6 +28,7 @@ build xattrtest $(k darwin path)
 build pkgspawntest
 build torchtest $(k torch hostlink shm)
 build fileporttest $(k fileport ipc shm log)
+build personatest
 build msgtest $(k ipc shm)
 build memobjtest $(k memobj shm)
 build iokittest $(k iokit path darwin shm log wifi)
@@ -42,6 +43,7 @@ build commpagetest $(k commpage)
 # The native Linux workqueue and its guest upcall, bsdthread_create's suspended start and
 # task_threads, with no firmware: all of the kernel but its main.
 all="kernel/entry.S $(ls kernel/*.cpp | grep -v '^kernel/main.cpp$')"
+build workqretiretest
 build workqtest $all
 build suspendtest $all
 build taskthreadstest $all
@@ -51,8 +53,8 @@ build locktest $(k shm bsd_lock proc darwin)
   tests/host/fastanswer_call.S kernel/entry.S -o build/host/fastanswertest
 [ "$1" = build ] && exit 0
 for t in machotest crashreporttest pathtest fdtest waittest socktest stattest xattrtest pkgspawntest \
-  torchtest fileporttest msgtest memobjtest iokittest wifitest signtest codesigntest sigwaittest iosurfacetest plainformtest regiontest \
-  commpagetest workqtest suspendtest taskthreadstest fastanswertest; do
+  torchtest fileporttest personatest msgtest memobjtest iokittest wifitest signtest codesigntest sigwaittest iosurfacetest plainformtest regiontest \
+  commpagetest workqretiretest workqtest suspendtest taskthreadstest fastanswertest; do
   "build/host/$t"
 done
 exec build/host/locktest

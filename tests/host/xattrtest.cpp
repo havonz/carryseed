@@ -79,6 +79,23 @@ int main() {
     check(darwin::set_owner(reg, -1, 0, 0, false) == 0, "reset set_owner on regular file");
     check(darwin::set_guest_flags(reg, -1, 0x20, false) == 0, "set_guest_flags on regular file");
     check(darwin::set_guest_flags(reg, -1, 0, false) == 0, "clear set_guest_flags on regular file");
+    // Exercise both access paths and ensure a truncated or oversized record is ignored.
+    darwin::FileSecurity acl, back;
+    acl.count = 1;
+    memset(acl.entries[0], 0, sizeof acl.entries[0]);
+    acl.entries[0][16] = 1;
+    check(darwin::write_acl(nullptr, rfd, true, &acl, acl.size()) == 0, "write ACL by descriptor");
+    check(darwin::read_acl(reg, -1, true, back) == acl.size() && !memcmp(&back, &acl, acl.size()),
+          "read the same ACL by path");
+    check(darwin::write_acl(reg, -1, true, &acl, acl.header) == 0 &&
+              !darwin::read_acl(nullptr, rfd, true, back), "ignore truncated ACL");
+    acl.count = 129;
+    check(!acl.size(), "reject too many ACL entries");
+    acl.count = 0;
+    check(darwin::write_acl(reg, -1, true, &acl, acl.size()) == 0 &&
+              darwin::read_acl(nullptr, rfd, true, back) == acl.header, "keep empty ACL");
+    check(darwin::write_acl(reg, -1, true, nullptr, 0) == 0 &&
+              !darwin::read_acl(nullptr, rfd, true, back), "remove ACL");
     close(rfd);
   }
 

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <ctime>
 
 #include <sys/mman.h>
@@ -309,6 +310,30 @@ int main() {
       printf("protected_daemon(%s): FAILED (expected false)\n", p ? p : "null");
       failures++;
     }
+  }
+
+  // A foreground WKWebView and its helpers do not share a jetsam priority.
+  for (const char* path : {
+           "/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/com.apple.WebKit.WebContent",
+           "/System/Library/ExtensionKit/Extensions/WebContentEnhancedSecurityExtension.appex/com.apple.WebKit.WebContent.EnhancedSecurity",
+           "/System/Library/ExtensionKit/Extensions/NetworkingExtension.appex/com.apple.WebKit.Networking",
+           "/System/Library/ExtensionKit/Extensions/GPUExtension.appex/com.apple.WebKit.GPU"}) {
+    for (int pct : {20, 19, 12, 11, 6, 5}) {
+      if (proc::pressure_tier(path, pct, true, 0) != (pct < 6 ? 2 : -1) ||
+          proc::pressure_tier(path, pct, false, 0) != (pct < 6 ? 2 : -1)) {
+        printf("pressure tier: %s at %d FAILED\n", path, pct);
+        ++failures;
+      }
+    }
+  }
+  if (proc::pressure_tier("/Applications/Foo.app/Foo", 19, true, 0) != 0 ||
+      proc::pressure_tier("/Applications/Foo.app/Foo", 5, true, 100) != -1 ||
+      proc::pressure_tier("/Applications/Foo.app/Foo", 11, true, 50) != 2 ||
+      proc::pressure_tier("/Applications/Foo.app/Widget.appex/Widget", 11, false, 0) != 1 ||
+      proc::pressure_tier("/usr/libexec/hidd", 5, true, 0) != -1 ||
+      proc::pressure_tier("/usr/libexec/example", 5, false, 0) != 3) {
+    printf("pressure ordering FAILED\n");
+    ++failures;
   }
 
   printf(failures ? "FAILED\n" : "done\n");

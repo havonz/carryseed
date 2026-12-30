@@ -695,6 +695,71 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
       }
     }
 
+    // Optional package-owned auth compatibility code has its own loader, so it
+    // cannot replace ElleKit's TweakInject.dylib. Some system apps, including
+    // App Store, run from the Data volume after migration. Check that app's
+    // bundle ID before treating its container path as a system auth target.
+    auto is_data_appstore = [&](const char* p) -> bool {
+      const char* prefix = "/var/containers/Bundle/Application/";
+      const char* private_prefix = "/private/var/containers/Bundle/Application/";
+      if (strncmp(p, prefix, strlen(prefix)) != 0 &&
+          strncmp(p, private_prefix, strlen(private_prefix)) != 0) return false;
+      const char* suffix = "/AppStore.app/AppStore";
+      size_t length = strlen(p), suffix_length = strlen(suffix);
+      if (length <= suffix_length || strcmp(p + length - suffix_length, suffix) != 0) return false;
+      char hp[path::kMax], id[256];
+      return path::resolve(p, true, hp) == 0 &&
+             bundle::executable_bundle_id(hp, id, sizeof id) &&
+             strcmp(id, "com.apple.AppStore") == 0;
+    };
+    // Only Apple system executables that use account and store services receive
+    // it; ordinary tweaks keep the user-selected target policy above.
+    if (g_sileo_enabled &&
+        (strncmp(path_buf, "/System/", 8) == 0 || strncmp(path_buf, "/Applications/", 14) == 0 ||
+         strncmp(path_buf, "/usr/libexec/", 13) == 0 || strncmp(path_buf, "/usr/sbin/", 10) == 0 ||
+         is_data_appstore(path_buf))) {
+      const char* base = strrchr(path_buf, '/');
+      base = base ? base + 1 : path_buf;
+      static constexpr const char* kAuthTargets[] = {
+          "akd", "accountsd", "appleaccountd", "cdpd", "cloudd", "apsd", "ind",
+          "identityservicesd", "mobileactivationd", "appstored", "amsaccountsd",
+          "itunesstored", "amsengagementd", "storekitd", "jetpackassetd",
+          "weatherd", "Preferences", "Setup", "familycircled", "AppStore", "MobileStore", "PurpleBuddy",
+          "Weather", "WeatherWidget", "Stocks", "Music"};
+      bool target = false;
+      for (const char* name : kAuthTargets)
+        if (strcmp(base, name) == 0) { target = true; break; }
+      if (target && host_exists(jb("/usr/lib/carryseed-auth/AuthCompat.dylib", jb_b)) &&
+          host_exists(jb("/usr/libexec/idroid-anisetted", jb_b)) &&
+          host_exists(jb("/usr/libexec/idroid-nacd", jb_b)) &&
+          host_exists(jb("/usr/lib/carryseed-auth/CarryseedAuth.dylib", jb_a))) {
+        int idx = -1;
+        for (int j = 0; j < nenv; ++j)
+          if (strncmp(envp[j], "DYLD_INSERT_LIBRARIES=", 22) == 0) { idx = j; break; }
+        if (idx >= 0 && !strstr(envp[idx] + 22, jb_a)) {
+          size_t need = 22 + strlen(jb_a) + 1 + strlen(envp[idx] + 22) + 1;
+          char* value = static_cast<char*>(malloc(need));
+          if (value) {
+            snprintf(value, need, "DYLD_INSERT_LIBRARIES=%s:%s", jb_a, envp[idx] + 22);
+            free(envp[idx]);
+            envp[idx] = value;
+          }
+        } else if (idx < 0) {
+          char** next = static_cast<char**>(realloc(envp, static_cast<size_t>(nenv + 2) * sizeof(char*)));
+          if (next) {
+            envp = next;
+            size_t need = 22 + strlen(jb_a) + 1;
+            char* value = static_cast<char*>(malloc(need));
+            if (value) {
+              snprintf(value, need, "DYLD_INSERT_LIBRARIES=%s", jb_a);
+              envp[nenv++] = value;
+              envp[nenv] = nullptr;
+            }
+          }
+        }
+      }
+    }
+
     // --develop (a device its user develops on): what SpringBoard and apps write to stderr and
     // stdout is kept in /private/var/idroid/logs/BUNDLE.log, the run before in
     // BUNDLE.previous.log, for `carryseed log`. launchd gives them /dev/null; only that is
@@ -985,6 +1050,28 @@ bool is_protected_daemon(const char* path) {
   return false;
 }
 
+int pressure_tier(const char* path, int available_pct, bool has_priority, int priority) {
+  if (!path || !*path || available_pct >= 20 || is_protected_daemon(path)) return -1;
+  const std::string_view exe(path);
+  const bool severe = available_pct < 6;
+  // A page can still own a rendering or network process after runningboardd
+  // assigns it idle priority. Killing that helper leaves the app in front with
+  // a blank view. As in iDroid #1862, defer these helpers to severe pressure.
+  if (exe.starts_with("/System/Library/") &&
+      (exe.ends_with("/com.apple.WebKit.WebContent") ||
+       exe.ends_with("/com.apple.WebKit.WebContent.EnhancedSecurity") ||
+       exe.ends_with("/com.apple.WebKit.Networking") ||
+       exe.ends_with("/com.apple.WebKit.GPU")))
+    return severe ? 2 : -1;
+  if (has_priority && priority <= 0) return 0;
+  if (available_pct >= 12) return -1;
+  if (exe.find(".appex/") != std::string_view::npos) return 1;
+  if (exe.find(".app/") != std::string_view::npos)
+    return has_priority && priority < 100 ? 2 : -1;
+  if (severe && (exe.starts_with("/usr/libexec/") || exe.starts_with("/System/Library/"))) return 3;
+  return -1;
+}
+
 namespace {
 
 void shed_under_pressure() {
@@ -1024,28 +1111,24 @@ void shed_under_pressure() {
     int32_t host;
     int tier;
     int32_t priority;
-    char path[256];
+    char path[sizeof(Proc::path)];
   };
-  static thread_local Victim victims[kMaxProcs];
+  // Only pid 1 selects victims. A static buffer avoids reserving hundreds
+  // of KiB of TLS in every guest thread. A slow scan must not overlap the
+  // next tick, since it also updates the per-executable cooldown table.
+  static std::atomic_flag scanning = ATOMIC_FLAG_INIT;
+  if (scanning.test_and_set(std::memory_order_acquire)) return;
+  struct EndScan {
+    ~EndScan() { scanning.clear(std::memory_order_release); }
+  } end_scan;
+  static Victim victims[kMaxProcs];
   int n = 0;
   {
     shm::Hold h(g->lock);
     for (auto& p : g->procs) {
-      if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1 || is_protected_daemon(p.path)) continue;
-      const std::string_view gp(p.path);
-      const bool app = gp.find(".app/") != std::string_view::npos;
-      const bool extension = gp.find(".appex/") != std::string_view::npos;
-      int tier;
-      if (p.jetsam_set && p.jetsam_priority <= 0)
-        tier = 0;  // idle: launchd or the app's next launch starts it again
-      else if (low && extension)
-        tier = 1;  // on-demand extension: shed first, restarted when asked again
-      else if (low && app && p.jetsam_set && p.jetsam_priority < 100)
-        tier = 2;  // an app in the background
-      else if (severe && !app && (gp.starts_with("/usr/libexec/") || gp.starts_with("/System/Library/")))
-        tier = 3;  // a non-core system daemon binary, never an app or protected daemon
-      else
-        continue;
+      if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
+      const int tier = pressure_tier(p.path, pct, p.jetsam_set, p.jetsam_priority);
+      if (tier < 0) continue;
       victims[n].pid = p.pid;
       victims[n].host = p.host_pid;
       victims[n].tier = tier;
@@ -1093,7 +1176,17 @@ void shed_under_pressure() {
           free_slot = j;
       }
       if (recent) continue;
-      if (::kill(victims[i].host, SIGKILL) != 0) continue;
+      // Sorting and cooldown checks run unlocked. An app may have resumed,
+      // exited or exec'd since selection. Recheck while holding the table lock.
+      {
+        shm::Hold h(g->lock);
+        Proc* p = by_pid(victims[i].pid);
+        if (!p || p->exited || p->host_pid != victims[i].host ||
+            strcmp(p->path, victims[i].path) != 0 ||
+            pressure_tier(p->path, pct, p->jetsam_set, p->jetsam_priority) != victims[i].tier)
+          continue;
+        if (::kill(p->host_pid, SIGKILL) != 0) continue;
+      }
       ++killed;
       if (free_slot >= 0) {
         shed[free_slot].hash = vh;
@@ -1257,6 +1350,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     }
   }
   bool setexec = flags & 0x40;
+  if (setexec && have_persona) return trap::Sys::fail(d::ENOTSUP_);
   const bool want_setpgroup = (flags & 0x02) && !(flags & 0x400);
   if (want_setpgroup) {
     if (spawn_pgroup < 0) return trap::Sys::fail(d::EINVAL_);
@@ -1315,10 +1409,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     pid = self().pid;
     slot = self().task;
     pslot = g_self;
-    if (have_persona) {
-      shm::Hold h(g->lock);
-      adopt_persona(self(), persona);
-    }
     if (have_posix_cred) {
       shm::Hold h(g->lock);
       adopt_posix_cred(self(), posix_cred);
@@ -1473,7 +1563,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         keep[nfd] = true;
         if (got != nfd) {
           if (dup2(got, nfd) >= 0) {
-            if (setexec) kevent::socket_gone(nfd);
+            if (setexec) kevent::fd_gone(nfd);
             trap::net_fd_closed(nfd);
           }
           close(got);
@@ -1488,7 +1578,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         if (nfd >= 0 && nfd < 1024) keep[nfd] = true;
       } else if (fd >= 0 && fd < 1024 && type != 1) keep[fd] = true;
       if (type == 1) {
-        if (setexec) kevent::socket_gone(fd);
+        if (setexec) kevent::fd_gone(fd);
         trap::net_fd_closed(fd);
       }
       switch (type) {
@@ -1505,7 +1595,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
             int nfd = open(hp, lflags, mode);
             if (nfd >= 0 && nfd != fd) {
               if (dup2(nfd, fd) >= 0) {
-                if (setexec) kevent::socket_gone(fd);
+                if (setexec) kevent::fd_gone(fd);
                 trap::net_fd_closed(fd);
               }
               close(nfd);
@@ -1518,7 +1608,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
           int nfd;
           memcpy(&nfd, act + 8, 4);
           if (dup2(fd, nfd) >= 0 && fd != nfd) {
-            if (setexec) kevent::socket_duplicated(fd, nfd);
+            if (setexec) kevent::fd_duplicated(fd, nfd);
             trap::net_fd_closed(nfd);
             trap::necp_duplicated(fd, nfd);
           }
@@ -1533,7 +1623,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (flags & 0x4000) {  // CLOEXEC_DEFAULT: descriptors no action named are closed
     for (int fd = 0; fd < 1024; ++fd)
       if (!keep[fd] && fd != kLogFd && !kevent::backend_fd(fd)) {
-        if (setexec) kevent::socket_gone(fd);
+        if (setexec) kevent::fd_gone(fd);
         trap::net_fd_closed(fd);
         close(fd);
       }
@@ -1735,6 +1825,13 @@ bool container_of_pid(int32_t pid, char* out, size_t cap) {
   if (!p || !p->container[0]) return false;
   snprintf(out, cap, "%s", p->container);
   return true;
+}
+
+// The spawn persona never changes after publication. Avoid the process lock under IPC.
+uint32_t self_persona() {
+  const uint32_t persona = self().persona;
+  if (persona == kNoPersona && (identity::watch() || identity::tv())) return kSystemPersona;
+  return persona;
 }
 
 uint32_t persona_of_pid(int32_t pid) {

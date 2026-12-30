@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <vector>
 #include <cerrno>
 #include <new>
 #include <climits>
@@ -81,7 +82,7 @@ struct Knote {
   bool in_epoll;
   int edge_fd = -1;
   uint64_t edge_token;
-  bool sock_connected;  // EVFILT_SOCK: connect completed, now watching for disconnect
+  uint32_t socket_levels;  // EVFILT_SOCK state independent of the requested mask
   bool wl_woken;     // workloop sync waiter: SYNC_WAKE arrived
   uint32_t p_execs, p_forks;  // EVFILT_PROC: the target's counters when last seen
   uint32_t p_pending;         // EVFILT_PROC: NOTE_* bits not yet delivered
@@ -107,7 +108,9 @@ struct Knote {
 struct Kq {
   bool used;
   bool workq;
-  int fd;  // the eventfd that stands for this kqueue in the fd table
+  int guest_flags;  // F_GETFL, never applied to the internal eventfd
+  int fd;  // one live descriptor for signal_kq; dup shares the same eventfd
+  unsigned active_refs;  // callers that can drop g_lock while retaining the queue index
   std::atomic<uint32_t> seq;
   std::atomic<uint32_t> waiters;
   uint16_t knote_head;  // 1-based head of knotes attached to this Kq (0 = empty)
@@ -391,6 +394,7 @@ uint64_t waiting_socket(int fd) {
 }
 
 void forget_socket(int fd) {
+  set_sock_connecting(fd, false);
   for (int i = 0; i < g_nwaiting; ++i) {
     if (g_waiting[i].fd != fd) continue;
     g_waiting[i] = g_waiting[--g_nwaiting];
@@ -401,18 +405,32 @@ void forget_socket(int fd) {
 
 bool is_sock_connecting(int fd) {
   if (fd < 0) return false;
-  if (fd < kSockBits) return (g_sock_connecting[fd >> 6] & (1ull << (fd & 63))) != 0;
+  if (fd < kSockBits && (g_sock_connecting[fd >> 6] & (1ull << (fd & 63)))) return true;
+  if (waiting_socket(fd)) return false;
+  // Accepted sockets have a peer without a local connect call.
   sockaddr_storage ss{};
   socklen_t len = sizeof ss;
   return getpeername(fd, reinterpret_cast<sockaddr*>(&ss), &len) == 0;
 }
 
+// Socket events from Darwin event_private.h. A FIN is a read half-close,
+// not a loss of the path. Network.framework must still drain buffered data
+// (see iDroid #1350). SO_ERROR belongs to the application.
+constexpr uint32_t kSockReadClosed = 2, kSockWriteClosed = 4;
+constexpr uint32_t kSockConnected = 0x800, kSockDisconnected = 0x1000;
+
 uint32_t epoll_events(const Knote& k) {
   if (k.kev.filter == EVFILT_READ) return EPOLLIN | EPOLLRDHUP;
   if (k.kev.filter == EVFILT_WRITE) return EPOLLOUT;
   if (k.kev.filter == EVFILT_SOCK) {
-    if (!k.sock_connected) return EPOLLOUT;
-    return (k.kev.fflags & 0x1000) ? EPOLLRDHUP : 0;
+    if (k.socket_levels & kSockDisconnected) return 0;
+    const uint32_t pending = k.kev.fflags & ~k.socket_levels;
+    uint32_t watch = (k.socket_levels & kSockConnected) ? 0u : static_cast<uint32_t>(EPOLLOUT);
+    if (pending & kSockReadClosed) watch |= EPOLLRDHUP;
+    // EPOLLHUP is unconditional. Do not re-arm a level-triggered RDHUP
+    // after reporting it, or epoll will spin for the rest of the connection.
+    if (pending & (kSockWriteClosed | kSockDisconnected)) watch |= EPOLLHUP;
+    return watch;
   }
   return 0;
 }
@@ -513,17 +531,16 @@ void* epoll_main(void*) {
         if (!(events & (ready | EPOLLERR | EPOLLHUP))) continue;
         k.in_epoll = false;
         if (k.kev.filter == EVFILT_SOCK) {
-          if (!k.sock_connected) {
-            bool failed = (events & (EPOLLERR | EPOLLHUP)) != 0;
-            k.fired = failed ? 0x1000 : 0x800;  // disconnected / connected
-            if (!failed) k.sock_connected = true;
-            if (!(k.kev.fflags & k.fired)) {
-              if (!failed && (k.kev.fflags & 0x1000)) k.in_epoll = true;
-              continue;
-            }
+          const uint32_t before = k.socket_levels;
+          if (events & (EPOLLERR | EPOLLHUP)) {
+            k.socket_levels = kSockReadClosed | kSockWriteClosed | kSockDisconnected;
           } else {
-            k.fired = 0x1000;  // disconnected
-            if (!(k.kev.fflags & k.fired)) continue;
+            k.socket_levels |= kSockConnected;
+            if (events & EPOLLRDHUP) k.socket_levels |= kSockReadClosed;
+          }
+          if (!(k.socket_levels & ~before & k.kev.fflags)) {
+            k.in_epoll = epoll_events(k) != 0;
+            continue;
           }
         } else if (k.kev.filter == EVFILT_READ ? (events & (EPOLLHUP | EPOLLRDHUP)) : (events & EPOLLHUP)) {
           k.kev.flags |= EV_EOF;
@@ -1121,7 +1138,16 @@ int apply(int kq, const Kev& c) {
     }
     k.kev.udata = c.udata;
     k.kev.flags = static_cast<uint16_t>((k.kev.flags & EV_EOF) | c.flags);
-    if (c.filter == EVFILT_SOCK || c.filter == EVFILT_MEMORYSTATUS) k.kev.fflags = c.fflags;
+    if (c.filter == EVFILT_MEMORYSTATUS) k.kev.fflags = c.fflags;
+    if (c.filter == EVFILT_SOCK && c.fflags != k.kev.fflags) {
+      const auto newly_watched = c.fflags & ~k.kev.fflags;
+      k.kev.fflags = c.fflags;
+      k.active = (k.socket_levels & (k.active ? c.fflags : newly_watched)) != 0;
+      if (k.in_epoll) {
+        k.in_epoll = !k.active && epoll_events(k);
+        update_epoll(static_cast<int>(c.ident));
+      }
+    }
     if (c.filter == EVFILT_MACHPORT) {
       k.kev.fflags = c.fflags;
       k.kev.ext[0] = c.ext[0];
@@ -1144,10 +1170,11 @@ int apply(int kq, const Kev& c) {
     if (c.fflags & NOTE_TRIGGER) activate(i);
   }
   if (c.flags & EV_DISABLE) k.enabled = false;
-  if (c.flags & EV_ENABLE) {
+  if ((c.flags & EV_ENABLE) ||
+      (c.filter == EVFILT_SOCK && (c.flags & EV_ADD) && !(c.flags & EV_DISABLE))) {
     k.enabled = true;
     if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
-        (k.kev.filter == EVFILT_SOCK && is_sock_connecting(static_cast<int>(k.kev.ident))))
+        (k.kev.filter == EVFILT_SOCK && !k.active && is_sock_connecting(static_cast<int>(k.kev.ident))))
       epoll_arm(i);
     if (k.kev.filter == EVFILT_MACHPORT) {
       uint32_t sz;
@@ -1185,7 +1212,8 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       k.active = false;
       break;
     case EVFILT_SOCK:
-      out->fflags = k.fired;
+      out->fflags = k.socket_levels & k.kev.fflags;
+      out->data = k.socket_levels & kSockDisconnected ? 2 : 1;
       k.active = false;
       break;
     case EVFILT_USER:
@@ -1326,7 +1354,7 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
     // XNU (EV_DISPATCH2 + ONESHOT): disabled, dropped by the owner's EV_DELETE.
     k.enabled = false;
   } else if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
-             (k.kev.filter == EVFILT_SOCK && is_sock_connecting(static_cast<int>(k.kev.ident)))) {
+             (k.kev.filter == EVFILT_SOCK && !k.active && is_sock_connecting(static_cast<int>(k.kev.ident)))) {
     epoll_arm(i);
   }
   return true;
@@ -1380,11 +1408,77 @@ int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom,
   return n;
 }
 
+struct QueueFd { int fd, queue; };
+std::vector<QueueFd> g_queue_fds;
+
 int kq_from_fd(int fd) {
-  if (fd < 0) return -1;
-  for (int i = 0; i < g_kq_end; ++i)
-    if (g_kqs[i].used && g_kqs[i].fd == fd) return i;
+  for (auto entry : g_queue_fds)
+    if (entry.fd == fd) return entry.queue;
   return -1;
+}
+
+void try_reclaim_closed_kq(int queue) {
+  Kq& q = g_kqs[queue];
+  if (q.fd == -2 && !q.active_refs && !q.knote_head) q.used = false;
+}
+
+struct QueueRef {
+  int index = -1;
+  ~QueueRef() {
+    if (index < 0) return;
+    KevHold h;
+    --g_kqs[index].active_refs;
+    try_reclaim_closed_kq(index);
+  }
+};
+
+// Keep the knotes until the last descriptor is gone. Only that close retires the queue.
+void release_queue_fd(int fd) {
+  for (auto& entry : g_queue_fds) {
+    if (entry.fd != fd) continue;
+    int queue = entry.queue;
+    entry = g_queue_fds.back();
+    g_queue_fds.pop_back();
+    Kq& q = g_kqs[queue];
+    if (q.fd != fd) return;
+    for (auto other : g_queue_fds) {
+      if (other.queue != queue) continue;
+      q.fd = other.fd;
+      return;
+    }
+    // The last descriptor is gone: a later socket may reuse its number. Don't signal the
+    // socket or close it in a forked child. -1 is reserved for workloops and workqueues.
+    q.fd = -2;
+    ++q.active_refs;
+    bool dropped_any;
+    do {
+      dropped_any = false;
+      for (uint16_t cur = q.knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
+        int i = cur - 1;
+        Knote& k = g_knotes[i];
+        if (!k.used || k.dying) continue;
+        if (k.busy) {
+          k.enabled = false;
+          k.active = false;
+          k.dying = true;
+          if (k.edge_fd >= 0) unwatch_edge(k);
+          if (k.in_epoll) {
+            k.in_epoll = false;
+            update_epoll(static_cast<int>(k.kev.ident));
+          }
+        } else {
+          drop(i);
+          dropped_any = true;
+          break;
+        }
+      }
+    } while (dropped_any);
+    q.seq.fetch_add(1, std::memory_order_release);
+    if (q.waiters.load(std::memory_order_acquire) > 0) queue_wake(&q.seq, true);
+    --q.active_refs;
+    try_reclaim_closed_kq(queue);
+    return;
+  }
 }
 
 int workq_kq() {
@@ -1740,10 +1834,25 @@ void socket_waiting(int fd) {
   }
 }
 
-void socket_duplicated(int from, int to) {
-  if (from == to || g_nwaiting_atomic.load(std::memory_order_acquire) == 0) return;
+// High descriptors are not covered by the fast negative check.
+static bool possibly_tracked(int fd) {
+  return fd >= kSockBits || (fd >= 0 && (g_ever_tracked_fd[fd >> 6].load(std::memory_order_acquire) &
+                                         (1ull << (fd & 63))));
+}
+
+void fd_duplicated(int from, int to) {
+  if (from == to || (!possibly_tracked(from) && !possibly_tracked(to))) return;
   KevHold h;
+  release_queue_fd(to);
+  if (int queue = kq_from_fd(from); queue >= 0) {
+    g_queue_fds.push_back({to, queue});
+    mark_tracked_fd(to);
+  }
   forget_socket(to);
+  if (from >= 0 && from < kSockBits && (g_sock_connecting[from >> 6] & (1ull << (from & 63)))) {
+    mark_tracked_fd(to);
+    set_sock_connecting(to, true);
+  }
   uint64_t serial = waiting_socket(from);
   if (serial && g_nwaiting < kMaxKnotes) {
     mark_tracked_fd(to);
@@ -1756,12 +1865,13 @@ void socket_duplicated(int from, int to) {
 // descriptor for the same socket (dup, dup2, dup3, F_DUPFD): the state is the socket's, as
 // in XNU, so a connect or listen through any one of them wakes them all. Called with g_lock
 // held.
-static void arm_waiting(int fd) {
+static void arm_waiting(int fd, bool connecting = false) {
   uint64_t serial = waiting_socket(fd);
   if (!serial) return;
   for (int j = g_nwaiting - 1; j >= 0; --j) {
     if (g_waiting[j].serial != serial) continue;
     int alias = g_waiting[j].fd;
+    if (connecting) set_sock_connecting(alias, true);
     g_waiting[j] = g_waiting[--g_nwaiting];
     sync_waiting_count();
     for (int i = 0; i < g_knote_end; ++i) {
@@ -1770,7 +1880,8 @@ static void arm_waiting(int fd) {
       if (k.edge_fd >= 0) {
         if (int err = register_edge(i, k.edge_fd))
           ILOG(kMissing, "kevent: arming edge fd %d failed: errno %d", k.edge_fd, err);
-      } else if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE) {
+      } else if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
+                 (connecting && k.kev.filter == EVFILT_SOCK)) {
         epoll_arm(i);
       }
     }
@@ -1783,9 +1894,10 @@ void socket_ready(int fd) {
   arm_waiting(fd);
 }
 
-void socket_gone(int fd) {
-  if (g_nwaiting_atomic.load(std::memory_order_acquire) == 0) return;
+void fd_gone(int fd) {
+  if (!possibly_tracked(fd)) return;
   KevHold h;
+  release_queue_fd(fd);
   forget_socket(fd);
 }
 
@@ -1793,7 +1905,7 @@ void socket_connecting(int fd) {
   mark_tracked_fd(fd);
   KevHold h;
   set_sock_connecting(fd, true);
-  arm_waiting(fd);
+  arm_waiting(fd, true);
   for (int i = 0; i < g_knote_end; ++i) {
     auto& k = g_knotes[i];
     if (k.used && !k.dying && k.kev.ident == uint64_t(fd) && k.kev.filter == EVFILT_SOCK) epoll_arm(i);
@@ -1834,18 +1946,11 @@ int fd_closed(int fd) {
       break;
     }
   }
-  // A later socket may reuse this kqueue's fd. Don't signal the socket or
-  // close it in a forked child. -1 is reserved for workloops and workqueues.
-  int queue = kq_from_fd(fd);
-  if (queue >= 0) g_kqs[queue].fd = -2;
+  release_queue_fd(fd);
   set_sock_connecting(fd, false);
   forget_socket(fd);
   for (int i = 0; i < g_knote_end; ++i) {
     auto& k = g_knotes[i];
-    if (queue >= 0 && k.used && k.kq == queue && k.edge_fd >= 0) {
-      drop(i);
-      continue;
-    }
     if (!k.used || k.dying || k.kev.ident != uint64_t(fd)) continue;
     if (k.kev.filter != EVFILT_READ && k.kev.filter != EVFILT_WRITE && k.kev.filter != EVFILT_SOCK &&
         k.kev.filter != EVFILT_VNODE)
@@ -1886,10 +1991,11 @@ static void clear_queues() {
   }
   g_knote_end = 0;
   g_free_knote_hint = 0;
+  for (auto entry : g_queue_fds) close(entry.fd);
+  g_queue_fds.clear();
   for (int i = 0; i < g_kq_end; ++i) {
     Kq& q = g_kqs[i];
     if (!q.used) continue;
-    if (q.fd >= 0) close(q.fd);
     q.used = false;
     q.workq = false;
     q.fd = -1;
@@ -1957,6 +2063,9 @@ trap::Sys kqueue_create() {
     g_kqs[i].used = true;
     g_kqs[i].workq = false;
     g_kqs[i].fd = fd;
+    g_kqs[i].guest_flags = 2;  // O_RDWR
+    g_kqs[i].active_refs = 0;
+    g_queue_fds.push_back({fd, i});
     g_kqs[i].knote_head = 0;
     g_kqs[i].waiters.store(0, std::memory_order_relaxed);
     if (i >= g_kq_end) g_kq_end = i + 1;
@@ -1966,11 +2075,23 @@ trap::Sys kqueue_create() {
   return trap::Sys::fail(d::ENOMEM_);
 }
 
+// collect() drains the eventfd under g_lock even when the counter is
+// empty. The host file must stay nonblocking, including through dup.
+// On XNU F_SETFL and FIONBIO change the flags even though the queue
+// returns ENOTTY. Keep the guest view with the queue, not its fd number.
+int queue_flags(int fd, int flags, int mask) {
+  if (!possibly_tracked(fd)) return -1;
+  KevHold h;
+  int index = kq_from_fd(fd);
+  if (index < 0) return -1;
+  int& value = g_kqs[index].guest_flags;
+  if (mask) value = (value & ~mask) | (flags & mask);
+  return value;
+}
+
 bool is_kqueue_fd(int fd) {
   KevHold h;
-  for (int i = 0; i < g_kq_end; ++i)
-    if (g_kqs[i].used && g_kqs[i].fd == fd) return true;
-  return false;
+  return kq_from_fd(fd) >= 0;
 }
 
 // kevent(kq, changelist, nchanges, eventlist, nevents, timeout)
@@ -2038,6 +2159,7 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
     return trap::Sys::ok(static_cast<uint64_t>(out));
   }
   int kq;
+  QueueRef ref;
   int out = 0;
   {
     KevHold h;
@@ -2045,6 +2167,10 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
     if (flags & (KEVENT_FLAG_WORKQ | KEVENT_FLAG_WORKQ_MANAGER)) kq = workq_kq();
     else kq = kq_from_fd(static_cast<int>(a[0]));
     if (kq < 0) return trap::Sys::fail(d::EBADF_);
+    if (!g_kqs[kq].workq) {
+      ref.index = kq;
+      ++g_kqs[kq].active_refs;
+    }
     for (int i = 0; i < nchanges; ++i) {
       Kev ch = load(a[1] + static_cast<uint64_t>(i) * stride(which), which);
       int err = apply(kq, ch);
@@ -2091,6 +2217,7 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
     bool will_wait = false;
     {
       KevHold h;
+      if (g_kqs[kq].fd == -2) return trap::Sys::fail(d::EBADF_);
       int max = nevents < 64 ? nevents : 64;
       n = collect(kq, evs, max, data_top ? &data_top : nullptr, data_bottom, flags & KEVENT_FLAG_STACK_DATA);
       if (n == 0 && timeout_ns != 0) {

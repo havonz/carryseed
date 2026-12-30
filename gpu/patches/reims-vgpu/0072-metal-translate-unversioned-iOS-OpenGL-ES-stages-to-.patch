@@ -1,0 +1,641 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 28 Dec 2026 19:36:30 -0800
+Subject: [PATCH] metal: translate unversioned iOS OpenGL ES stages to Metal
+ source
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Keep unversioned bytecode out of the native binary loader. Decode the iOS renderer’s single-function GL modules through metal2vulkan-air and emit a bounded straight-line subset, with matching precision for vertex and fragment varyings. See tiann/iDroid #3489 for the varying mismatch on Vulkan.
+
+Upstream-Status: Pending
+Signed-off-by: Everett <everettjf@live.com>
+---
+ Cargo.lock                                  |   1 +
+ Cargo.toml                                  |   1 +
+ crates/reims-vgpu-metal/Cargo.toml          |   1 +
+ crates/reims-vgpu-metal/src/gpu.rs          |   1 +
+ crates/reims-vgpu-metal/src/gpu/device.rs   |  12 +
+ crates/reims-vgpu-metal/src/gpu/gl.rs       | 469 ++++++++++++++++++++
+ crates/reims-vgpu-metal/src/gpu/resource.rs |  32 +-
+ 7 files changed, 513 insertions(+), 4 deletions(-)
+ create mode 100644 crates/reims-vgpu-metal/src/gpu/gl.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 57724d6aa38c3429c5eb5859c593eb140a278fbd..faba958a83761d846c6dce358ec5c74e6ce96087 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -467,6 +467,7 @@ dependencies = [
+  "dispatch2",
+  "libc",
+  "mach2",
++ "metal2vulkan-air",
+  "objc2",
+  "objc2-foundation",
+  "objc2-metal",
+diff --git a/Cargo.toml b/Cargo.toml
+index a8329e3fa4698cc559fa8875313008f93c6cf9c8..044ce1c678be8266d67eb19df9cbab9ef0cc6d2b 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -37,6 +37,7 @@ reims-vgpu-video = { path = "crates/reims-vgpu-video" }
+ # metal2vulkan's Metal types, for the Metal enums and descriptor values the runtime's calls take,
+ # from metal2vulkan's public repository at the commit both name.
+ metal2vulkan = { git = "https://github.com/steelbrain/metal2vulkan", rev = "ea3ae5c095719234b213ec521b67e16b5dffc6d5" }
++metal2vulkan-air = { git = "https://github.com/steelbrain/metal2vulkan", rev = "ea3ae5c095719234b213ec521b67e16b5dffc6d5" }
+ # The Vulkan platform's runtime (architecture D1), metal2vulkan-runtime: a Metal-shaped API on
+ # Vulkan, one path for every device, under reims-vgpu-vulkan's `rt_platform` and `seam` and
+ # reims-vgpu's `pool::rt_blocks`.
+diff --git a/crates/reims-vgpu-metal/Cargo.toml b/crates/reims-vgpu-metal/Cargo.toml
+index 0018c5faaa58bf75302cde12f920b83d7062efc1..6bbdcef24c2ff150150c9c6f969e59cf1d9b4ec4 100644
+--- a/crates/reims-vgpu-metal/Cargo.toml
++++ b/crates/reims-vgpu-metal/Cargo.toml
+@@ -10,6 +10,7 @@ license.workspace = true
+ # Metal and Mach VM are macOS's: elsewhere the crate is empty (`lib.rs`).
+ [target.'cfg(target_os = "macos")'.dependencies]
+ reims-vgpu-vulkan.workspace = true
++metal2vulkan-air.workspace = true
+ objc2.workspace = true
+ objc2-foundation.workspace = true
+ objc2-metal.workspace = true
+diff --git a/crates/reims-vgpu-metal/src/gpu.rs b/crates/reims-vgpu-metal/src/gpu.rs
+index a86dc4ae9bf5b6a0969fddc118efdf26f79ae94a..6cf06f847864db6df7fd7f487919c3f6358e5b5e 100644
+--- a/crates/reims-vgpu-metal/src/gpu.rs
++++ b/crates/reims-vgpu-metal/src/gpu.rs
+@@ -16,6 +16,7 @@ pub mod encode_blit;
+ pub mod encode_compute;
+ pub mod encode_render;
+ pub mod event;
++mod gl;
+ pub mod icb;
+ pub mod rate_map;
+ pub mod resource;
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index ba28a85a04e9ad1a831153ec3bd4dca5706c1051..ce12032afd279a8c5a6cfe5c765018f8108f84e5 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -584,6 +584,18 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     /// caller's pool.
+     fn new_library(&self, data: &[u8]) -> RaiseResult<Result<Option<MetalLibrary>, NsErrorText>> {
+         if let Some(refusal) = unversioned_air(data) {
++            if let Some(msl) = super::gl::translate(data) {
++                let source = msg::new_string(&msl);
++                let d = self.get();
++                // SAFETY: create_or_error supplies the writable out-parameter.
++                return create_or_error(
++                    Policy::Caught,
++                    "newLibraryWithSource:options:error:",
++                    |error| unsafe {
++                        DeviceSpi::newLibraryWithSource_options_error(d, &source, None, error)
++                    },
++                );
++            }
+             return Ok(Err(refusal));
+         }
+         let ir = DispatchRetained::into_raw(ir_dispatch_data(ir_ns_data(data)));
+diff --git a/crates/reims-vgpu-metal/src/gpu/gl.rs b/crates/reims-vgpu-metal/src/gpu/gl.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7c524bdf13064eed316b5fec43a684b3dd12ff82
+--- /dev/null
++++ b/crates/reims-vgpu-metal/src/gpu/gl.rs
+@@ -0,0 +1,469 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! The iOS GL renderer's unversioned single-stage libraries are unsafe to
++//! pass to the native binary loader. Decode them with the same verified AIR
++//! frontend as the Vulkan backend and emit MSL for a bounded straight-line
++//! subset. No identifiers or source fragments come from guest strings.
++//! Unsupported operations keep the original refusal.
++use metal2vulkan_air::{
++    self as air,
++    abi::*,
++    budget::{Budget, Meter},
++    container,
++    ir::*,
++};
++use std::fmt::Write as _;
++fn ty(m: &Module, t: TypeId) -> Option<String> {
++    Some(match m.types().get(t)? {
++        Type::Float => "float".into(),
++        Type::Half => "half".into(),
++        Type::Int(32) => "uint".into(),
++        Type::Vector {
++            elem,
++            len: len @ 2..=4,
++        } => format!(
++            "{}{len}",
++            match m.types().get(*elem)? {
++                Type::Float => "float",
++                Type::Half => "half",
++                Type::Int(32) => "uint",
++                _ => return None,
++            }
++        ),
++        _ => return None,
++    })
++}
++fn value(m: &Module, v: Value) -> Option<String> {
++    Some(match v {
++        Value::Arg(i) => format!("a{}", i.raw()),
++        Value::Inst(i) => format!("v{}", i.raw()),
++        Value::Const(id) => {
++            let c = m.consts().get(id)?;
++            match &c.value {
++                Const::Int(n) => format!("{n}u"),
++                Const::Float(n) => match m.types().get(c.ty)? {
++                    Type::Float => format!("as_type<float>({n}u)"),
++                    Type::Half => format!("as_type<half>(ushort({n}))"),
++                    _ => return None,
++                },
++                Const::Undef | Const::Null => format!("{}(0)", ty(m, c.ty)?),
++                Const::Aggregate(items) if items.len() <= 4 => {
++                    let name = ty(m, c.ty)?;
++                    let mut args = Vec::new();
++                    for &k in items {
++                        if matches!(m.consts().get(k)?.value, Const::Aggregate(_)) {
++                            return None;
++                        }
++                        args.push(value(m, Value::Const(k))?)
++                    }
++                    format!("{name}({})", args.join(","))
++                }
++                _ => return None,
++            }
++        }
++    })
++}
++fn slot(s: Slot) -> Option<u32> {
++    match (s.index, s.count) {
++        (AbiInt::Const(i @ 0..=30), AbiInt::Const(1)) => Some(i),
++        _ => None,
++    }
++}
++fn varying(k: &UserKey) -> Option<String> {
++    if k.0.len() > 48 {
++        return None;
++    }
++    let mut s = String::from("gl");
++    for c in &k.0 {
++        write!(s, "{c:02x}").ok()?
++    }
++    Some(format!("user({s})"))
++}
++// The GL linker allows a half vertex output to feed a float fragment input.
++// Use float at the stage boundary and restore the shader's own precision on entry.
++fn interface(t: String, attr: &str) -> String {
++    if attr.starts_with("user(") {
++        t.replace("half", "float")
++    } else if attr == "point_size" {
++        "float".into()
++    } else {
++        t
++    }
++}
++fn stage(m: &Module, e: &EntryPoint) -> Option<String> {
++    let f = m.func(e.func)?;
++    let b = f.body.as_ref()?;
++    if b.blocks.len() > 32 || b.insts.len() > 1024 || f.params.len() > 64 {
++        return None;
++    }
++    let kind = match e.stage {
++        Stage::Vertex { patch: None } => "vertex",
++        Stage::Fragment {
++            early_fragment_tests: false,
++        } => "fragment",
++        _ => return None,
++    };
++    let mut inputs = String::new();
++    let mut args = Vec::new();
++    let mut body = String::new();
++    for p in &e.params {
++        let i = p.param;
++        let Type::Function { params, .. } = m.types().get(f.ty)? else {
++            return None;
++        };
++        let t = *params.get(i as usize)?;
++        let attr = match &p.role {
++            ParamRole::VertexInput { location } => format!("attribute({})", slot(*location)?),
++            ParamRole::FragmentInput(v)
++                if matches!(
++                    v.interpolation,
++                    Interpolation::Smooth {
++                        sampling: Sampling::Center,
++                        perspective: true
++                    }
++                ) =>
++            {
++                varying(&v.key)?
++            }
++            ParamRole::Buffer(a) if a.access == Access::Read => {
++                args.push(format!(
++                    "constant float4 *a{i} [[buffer({})]]",
++                    slot(a.location)?
++                ));
++                continue;
++            }
++            ParamRole::Texture(a) if a.access == Access::Sample => {
++                args.push(format!(
++                    "texture2d<float> a{i} [[texture({})]]",
++                    slot(a.location)?
++                ));
++                continue;
++            }
++            ParamRole::Sampler { location } => {
++                args.push(format!("sampler a{i} [[sampler({})]]", slot(*location)?));
++                continue;
++            }
++            ParamRole::Builtin(Builtin::Position(_)) => "position".into(),
++            _ => return None,
++        };
++        writeln!(inputs, "{} a{i} [[{attr}]];", interface(ty(m, t)?, &attr)).ok()?;
++        writeln!(body, "auto a{i}={}(in.a{i});", ty(m, t)?).ok()?;
++    }
++    if !inputs.is_empty() {
++        args.push("Inputs in [[stage_in]]".into())
++    }
++    let mut outputs = String::new();
++    let InstKind::Ret(Some(r)) = b.insts.values().last()?.kind else {
++        return None;
++    };
++    let ret = m.value_ty(e.func, r)?;
++    let mut output_types = std::collections::BTreeMap::new();
++    for o in &e.outputs {
++        let i = o.field;
++        let t = match m.types().get(ret)? {
++            Type::Struct { fields, .. } => *fields.get(i as usize)?,
++            _ if i == 0 => ret,
++            _ => return None,
++        };
++        let attr = match &o.role {
++            OutputRole::Position { .. } => "position".into(),
++            OutputRole::PointSize => "point_size".into(),
++            OutputRole::VertexOutput(k) => varying(k)?,
++            OutputRole::RenderTarget {
++                attachment: AbiInt::Const(n),
++                index: 0,
++                ..
++            } => format!("color({n})"),
++            _ => return None,
++        };
++        output_types.insert(i, interface(ty(m, t)?, &attr));
++        writeln!(outputs, "{} f{i} [[{attr}]];", interface(ty(m, t)?, &attr)).ok()?;
++    }
++    // Only forward fallthroughs and a single final return. Local storage
++    // is scalar, vector or a small fixed array. Uniform access is checked
++    // against the declared buffer size before emitting a constant index.
++    let mut block = 0;
++    let uint = |x| {
++        if let Value::Const(k) = x {
++            if let Const::Int(i) = m.consts().get(k)?.value {
++                Some(i)
++            } else {
++                None
++            }
++        } else {
++            None
++        }
++    };
++    for (id, inst) in b.insts.iter() {
++        let n = id.raw();
++        let v = |x: &Value| value(m, *x);
++        let lane = |vec: &Value, x: &Value| {
++            let Type::Vector { len, .. } = m.types().get(m.value_ty(e.func, *vec)?)? else {
++                return None;
++            };
++            let index = uint(*x)?;
++            (index < u64::from(*len)).then_some(index)
++        };
++        let expr = match &inst.kind {
++            InstKind::Br { dest, .. } if dest.raw() == block + 1 => {
++                block += 1;
++                continue;
++            }
++            InstKind::Alloca { ty: t, count, .. } if uint(*count)? == 1 => {
++                if let Type::Array {
++                    elem,
++                    len: len @ 1..=16,
++                } = m.types().get(*t)?
++                {
++                    writeln!(body, "{} v{n}[{len}]={{}};", ty(m, *elem)?).ok()?;
++                    continue;
++                }
++                writeln!(body, "{} v{n}={{}};", ty(m, *t)?).ok()?;
++                continue;
++            }
++            InstKind::Store {
++                ptr: Value::Inst(ptr),
++                val,
++                volatile: false,
++                atomic: None,
++                ..
++            } if matches!(
++                b.insts.get(*ptr)?.kind,
++                InstKind::Alloca { .. }
++                    | InstKind::Gep {
++                        base: Value::Inst(_),
++                        ..
++                    }
++            ) =>
++            {
++                writeln!(body, "v{}={};", ptr.raw(), v(val)?).ok()?;
++                continue;
++            }
++            InstKind::Load {
++                ptr: Value::Inst(ptr),
++                volatile: false,
++                atomic: None,
++                ..
++            } => match &b.insts.get(*ptr)?.kind {
++                InstKind::Alloca { ty, .. } if *ty == inst.ty => format!("v{}", ptr.raw()),
++                InstKind::Gep {
++                    base: Value::Inst(_),
++                    ..
++                } => format!("v{}", ptr.raw()),
++                InstKind::Gep { src_ty, .. } if *src_ty == inst.ty => format!("v{}", ptr.raw()),
++                InstKind::Gep { .. } if ty(m, inst.ty)? == "float3" => {
++                    format!("v{}.xyz", ptr.raw())
++                }
++                InstKind::Gep { .. } if ty(m, inst.ty)? == "float2" => format!("v{}.xy", ptr.raw()),
++                InstKind::Gep { .. } if matches!(m.types().get(inst.ty)?, Type::Float) => {
++                    format!("v{}.x", ptr.raw())
++                }
++                _ => return None,
++            },
++            InstKind::Gep {
++                src_ty,
++                base: Value::Inst(j),
++                indices,
++                ..
++            } => {
++                let [zero, k] = indices.as_ref() else {
++                    return None;
++                };
++                let Type::Array { len, .. } = m.types().get(*src_ty)? else {
++                    return None;
++                };
++                if !matches!(b.insts.get(*j)?.kind,InstKind::Alloca{ty,..} if ty==*src_ty)
++                    || uint(*zero)? != 0
++                    || uint(*k)? >= *len
++                {
++                    return None;
++                }
++                writeln!(body, "thread auto &v{n}=v{}[{}];", j.raw(), uint(*k)?).ok()?;
++                continue;
++            }
++            InstKind::Gep {
++                src_ty,
++                base: Value::Arg(arg),
++                indices,
++                ..
++            } => {
++                let [idx] = indices.as_ref() else { return None };
++                let index = uint(*idx)?;
++                let input = e.params.iter().find(|p| p.param == arg.raw())?;
++                let ParamRole::Buffer(buf) = input.role else {
++                    return None;
++                };
++                if ty(m, *src_ty)? != "float4" || index >= u64::from(buf.buffer_size?) / 16 {
++                    return None;
++                }
++                format!("a{}[{index}]", arg.raw())
++            }
++            InstKind::ShuffleVector { a, b: x, mask } => {
++                let Type::Vector { len, .. } = m.types().get(m.value_ty(e.func, *a)?)? else {
++                    return None;
++                };
++                let name = ty(m, inst.ty)?;
++                let mut lanes = vec![];
++                for k in mask {
++                    let j = (*k)?;
++                    lanes.push(format!("{}[{}]", v(if j < *len { a } else { x })?, j % len))
++                }
++                format!("{name}({})", lanes.join(","))
++            }
++            InstKind::Call(call) => {
++                let Callee::Air { decl, .. } = call.callee else {
++                    return None;
++                };
++                let name = m.symbols().as_str(m.func(decl)?.name)?;
++                match (name,&*call.args){
++ ("air.sample_texture_2d.v4f16"|"air.sample_texture_2d.v4f32",[tex,samp,uv,rest @ ..]) if rest.len()==6 && rest.iter().all(|x|matches!(x,Value::Const(k) if m.consts().get(*k).is_some_and(|c|matches!(c.value,Const::Null|Const::Int(0)|Const::Float(0)))))=>{
++ let t=if name.ends_with("16"){"half4"}else{"float4"};
++ format!("{t}({}.sample({},float2({})))",v(tex)?,v(samp)?,v(uv)?)
++ }
++ ("air.dot.v3f16"|"air.dot.v3f32"|"air.dot.v4f32",[x,y])=>format!("dot({},{})",v(x)?,v(y)?),
++ ("air.clamp.f32"|"air.clamp.f16"|"air.clamp.v3f32"|"air.clamp.v4f16"|"air.clamp.v3f16"|"air.clamp.v4f32",[x,y,z])=>format!("clamp({},{},{})",v(x)?,v(y)?,v(z)?),
++ ("air.fast_fmax.v3f32"|"air.fast_fmax.f32"|"air.fmax.f16",[x,y])=>format!("fmax({},{})",v(x)?,v(y)?),
++ ("air.mix.f16"|"air.mix.v3f16"|"air.mix.v4f32",[x,y,z])=>format!("mix({},{},{})",v(x)?,v(y)?,v(z)?),
++ ("air.fabs.f32",[x])=>format!("fabs({})",v(x)?),
++ ("air.sqrt.f16"|"air.fast_sqrt.f32",[x])=>format!("sqrt({})",v(x)?),
++ ("air.convert.f.f16.u.i32",[x])=>format!("half({})",v(x)?),
++ _=>return None
++ }
++            }
++            InstKind::ExtractValue {
++                agg: Value::Inst(j),
++                indices,
++            } if **indices == [0] && matches!(b.insts.get(*j)?.kind, InstKind::Call(_)) => {
++                format!("v{}", j.raw())
++            }
++            InstKind::FCmp {
++                pred: FloatPredicate::Oge,
++                a,
++                b,
++                ..
++            } => format!("{}>={}", v(a)?, v(b)?),
++            InstKind::Cast {
++                op: CastOp::ZExt,
++                v: x,
++            } => format!("{}({})", ty(m, inst.ty)?, v(x)?),
++            InstKind::BinOp { op, a, b, .. } => {
++                let sym = match op {
++                    BinOp::FAdd => "+",
++                    BinOp::FSub => "-",
++                    BinOp::FMul => "*",
++                    BinOp::FDiv => "/",
++                    _ => return None,
++                };
++                format!("{} {sym} {}", v(a)?, v(b)?)
++            }
++            InstKind::FNeg { v: x, .. } => format!("-{}", v(x)?),
++            InstKind::ExtractElement { vec, idx } => format!("{}[{}]", v(vec)?, lane(vec, idx)?),
++            InstKind::InsertElement { vec, elt, idx } => {
++                writeln!(
++                    body,
++                    "auto v{n}={};v{n}[{}]={};",
++                    v(vec)?,
++                    lane(vec, idx)?,
++                    v(elt)?
++                )
++                .ok()?;
++                continue;
++            }
++            InstKind::Cast {
++                op: CastOp::FPExt | CastOp::FPTrunc,
++                v: x,
++            } => format!("{}({})", ty(m, inst.ty)?, v(x)?),
++            InstKind::InsertValue { agg, val, indices } => {
++                let [i] = indices.as_ref() else { return None };
++                let prev = match agg {
++                    Value::Const(k) if matches!(m.consts().get(*k)?.value, Const::Undef) => {
++                        "Outputs{}".into()
++                    }
++                    _ => v(agg)?,
++                };
++                writeln!(
++                    body,
++                    "auto v{n}={prev};v{n}.f{i}={}({});",
++                    output_types.get(i)?,
++                    v(val)?
++                )
++                .ok()?;
++                continue;
++            }
++            InstKind::Ret(Some(x)) => {
++                writeln!(body, "return Outputs{{{}}};", v(x)?).ok()?;
++                continue;
++            }
++            _ => return None,
++        };
++        writeln!(body, "auto v{n}={expr};").ok()?;
++    }
++    Some(format!(
++        "#include <metal_stdlib>\nusing namespace metal;\nstruct Inputs{{{inputs}}};\nstruct Outputs{{{outputs}}};\n{kind} Outputs rgfx_gl_entry({}){{\n{body}}}",
++        args.join(",")
++    ))
++}
++pub fn translate(data: &[u8]) -> Option<String> {
++    if data.len() > 128 * 1024 {
++        return None;
++    }
++    let container::Library::Metallib(lib) = container::parse(data).ok()? else {
++        return None;
++    };
++    let [f] = lib.functions.as_slice() else {
++        return None;
++    };
++    if f.name != "#main"
++        || !matches!(
++            f.stage,
++            container::FunctionStage::Vertex | container::FunctionStage::Fragment
++        )
++    {
++        return None;
++    }
++    let mut meter = Meter::new(&Budget::standard());
++    let d = air::decode(f.bitcode, &mut meter).ok()?;
++    let parts = d.module.parts();
++    if parts.symbols.as_str(parts.source_filename?)? != "glsl shader"
++        || parts.symbols.as_str(parts.triple?)? != "air64-apple-ios"
++    {
++        return None;
++    }
++    if d.abi.air_version.is_some() || d.abi.entries.len() != 1 {
++        return None;
++    }
++    let req = air::SpecRequest {
++        entry: f.name.into(),
++        constants: Default::default(),
++        open_cl_mode: false,
++        call_stack_depth: 1,
++    };
++    let s = air::specialize(d, &req, &mut meter).ok()?;
++    stage(&s.module, &s.ep)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn malformed_and_oversized_inputs_keep_the_refusal() {
++        for data in [&b"MTLB"[..], &b"BC\xc0\xde"[..], &vec![0; 128 * 1024 + 1]] {
++            assert!(translate(data).is_none())
++        }
++    }
++    #[test]
++    fn gl_link_accepts_half_varyings_read_as_float() {
++        let tag = varying(&UserKey(b"user(slot9)".to_vec().into_boxed_slice())).unwrap();
++        assert_eq!(
++            interface("half3".into(), &tag),
++            interface("float3".into(), &tag)
++        );
++        assert_eq!(interface("half4".into(), "color(0)"), "half4");
++        assert_eq!(interface("half".into(), "point_size"), "float");
++    }
++    #[test]
++    fn guest_names_never_become_source() {
++        let name = varying(&UserKey(b"); #include".to_vec().into_boxed_slice())).unwrap();
++        assert_eq!(name, "user(gl293b2023696e636c756465)");
++        assert!(varying(&UserKey(vec![0; 49].into_boxed_slice())).is_none());
++    }
++}
+diff --git a/crates/reims-vgpu-metal/src/gpu/resource.rs b/crates/reims-vgpu-metal/src/gpu/resource.rs
+index 214e6f9c9de71c212bb12322793f12ae970b7690..384e153e92369ec4c47a5b3c1977a380f4029c08 100644
+--- a/crates/reims-vgpu-metal/src/gpu/resource.rs
++++ b/crates/reims-vgpu-metal/src/gpu/resource.rs
+@@ -572,6 +572,22 @@ pub type MetalFence = Obj<ProtocolObject<dyn MTLFence>>;
+ /// `id<MTLLibrary>`.
+ pub type MetalLibrary = Obj<ProtocolObject<dyn MTLLibrary>>;
+ 
++// MSL identifiers cannot spell "#main". Only the single-function library
++// emitted by the GL translator needs this name at pipeline creation.
++fn gl_name<'a>(l: &MetalLibrary, name: &'a str) -> &'a str {
++    if name == "#main" {
++        if let Some(names) = msg::get("functionNames", || l.get().functionNames_or_nil()) {
++            if msg::value("count", || names.count()) == 1
++                && msg::string_text(&msg::value("objectAtIndex:", || names.objectAtIndex(0)))
++                    == "rgfx_gl_entry"
++            {
++                return "rgfx_gl_entry";
++            }
++        }
++    }
++    name
++}
++
+ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for MetalLibrary {
+     /// The names copied out of the `NSArray<NSString *>` in its order; nil is empty.
+     fn function_names(&self) -> Vec<String> {
+@@ -582,7 +598,15 @@ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for Met
+         };
+         let count = msg::value("count", || names.count());
+         (0..count)
+-            .map(|i| msg::string_text(&msg::value("objectAtIndex:", || names.objectAtIndex(i))))
++            .map(|i| {
++                let name =
++                    msg::string_text(&msg::value("objectAtIndex:", || names.objectAtIndex(i)));
++                if count == 1 && name == "rgfx_gl_entry" {
++                    "#main".into()
++                } else {
++                    name
++                }
++            })
+             .collect()
+     }
+ 
+@@ -591,7 +615,7 @@ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for Met
+         on: OnFault,
+         function_name: &str,
+     ) -> RaiseResult<Option<<MetalPlatform as Platform>::Function>> {
+-        let (l, name) = (self.get(), msg::new_string(function_name));
++        let (l, name) = (self.get(), msg::new_string(gl_name(self, function_name)));
+         msg::send("newFunctionWithName:", Policy::On(on), || {
+             l.newFunctionWithName(&name)
+         })
+@@ -606,7 +630,7 @@ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for Met
+         function_name: &str,
+         constants: &[reims_vgpu_vulkan::core::platform::resource::FunctionConstant],
+     ) -> RaiseResult<Option<<MetalPlatform as Platform>::Function>> {
+-        let (l, name) = (self.get(), msg::new_string(function_name));
++        let (l, name) = (self.get(), msg::new_string(gl_name(self, function_name)));
+         let Some(values) = constant_values(constants) else {
+             return Ok(None);
+         };
+@@ -632,7 +656,7 @@ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for Met
+         options: u64,
+         specialized_name: Option<&str>,
+     ) -> RaiseResult<Option<<MetalPlatform as Platform>::Function>> {
+-        let (l, name) = (self.get(), msg::new_string(function_name));
++        let (l, name) = (self.get(), msg::new_string(gl_name(self, function_name)));
+         let d = msg::get(
+             "functionDescriptor",
+             MTLFunctionDescriptor::functionDescriptor,

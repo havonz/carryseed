@@ -348,6 +348,21 @@ int access_guest(const char* host_path, int mode, bool use_effective) {
   return 0;
 }
 
+// stat64_extended reports the required size even when the caller's buffer is short.
+// Unlike getattrlist, it returns a filesec with KAUTH_FILESEC_NOACL for a missing ACL.
+__attribute__((noinline)) Sys stat_security(const char* path, int fd, bool follow, uint64_t buf, uint64_t size) {
+  uint64_t cap;
+  if (!copy_in(&cap, size, sizeof cap)) return Sys::fail(d::EFAULT_);
+  d::FileSecurity acl;
+  uint64_t len = d::read_acl(path, fd, follow, acl);
+  if (!len) {
+    acl = d::FileSecurity{};
+    len = d::FileSecurity::header;
+  }
+  if (buf && cap >= len && !copy_out(buf, &acl, len)) return Sys::fail(d::EFAULT_);
+  return copy_out(size, &len, sizeof len) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
 Sys do_stat(const char* host_path, bool follow, uint64_t out) {
   struct stat st;
   int r = follow ? stat(host_path, &st) : lstat(host_path, &st);
@@ -477,7 +492,7 @@ int fcntl_flags_from_linux(int l) {
 
 Sys duplicated(int from, int to, bool clofork = false) {
   if (to >= 0) {
-    kevent::socket_duplicated(from, to);
+    kevent::fd_duplicated(from, to);
     necp_duplicated(from, to, clofork);
   }
   return host(to);
@@ -500,10 +515,13 @@ Sys do_fcntl(const uint64_t* a) {
       return host(r);
     }
     case 3: {
+      if (int flags = kevent::queue_flags(fd); flags >= 0) return Sys::ok(flags);
       int r = fcntl(fd, F_GETFL);
       return r < 0 ? host(r) : Sys::ok(fcntl_flags_from_linux(r));
     }
     case 4: {
+      if (kevent::queue_flags(fd, static_cast<int>(arg), d::O_NONBLOCK_ | d::O_APPEND_) >= 0)
+        return Sys::fail(d::ENOTTY_);
       int cur = fcntl(fd, F_GETFL);
       if (cur < 0) return host(cur);
       int next = d::open_flags_to_linux(static_cast<int>(arg)) & (O_NONBLOCK | O_APPEND);
@@ -827,25 +845,61 @@ Sys psynch_cvsignal(const uint64_t* a) {
 // mutex's handoffs are counted (a drop that comes before its waiter is not lost): a
 // waiter takes one and returns, and libpthread then takes the lock or, if another
 // thread got it first (firstfit), waits again.
+// Retire idle mutexes as in tiann/iDroid #5263. Keep the backing storage fixed:
+// the trap path does not allocate, and a delayed futex wake can only prompt a
+// new waiter to recheck its count. The limit applies to live mutexes only.
 struct MutexGrant {
-  std::atomic<uint64_t> addr{0};
-  std::atomic<uint32_t> grants{0};
+  uint64_t addr;
+  uint32_t waiters;
+  std::atomic<uint32_t> grants;
+  MutexGrant* next;
 };
-constexpr int kMutexSlots = 4096;
+constexpr unsigned kMutexSlots = 4096;
 MutexGrant g_mutex_grants[kMutexSlots];
+MutexGrant* g_mutex_heads[256];
+MutexGrant* g_mutex_free;
+unsigned g_mutex_count;
+std::atomic_flag g_mutex_lock = ATOMIC_FLAG_INIT;
 
-MutexGrant* mutex_slot(uint64_t m) {
-  uint32_t h = static_cast<uint32_t>((m >> 3) * 2654435761u) % kMutexSlots;
-  for (int i = 0; i < kMutexSlots; ++i) {
-    MutexGrant& g = g_mutex_grants[(h + i) % kMutexSlots];
-    uint64_t cur = g.addr.load();
-    if (cur == m) return &g;
-    if (cur == 0) {
-      uint64_t zero = 0;
-      if (g.addr.compare_exchange_strong(zero, m) || zero == m) return &g;
-    }
+struct MutexTableGuard {
+  MutexTableGuard() {
+    while (g_mutex_lock.test_and_set(std::memory_order_acquire)) sched_yield();
   }
-  return nullptr;
+  ~MutexTableGuard() { g_mutex_lock.clear(std::memory_order_release); }
+};
+
+MutexGrant*& mutex_head(uint64_t addr) {
+  return g_mutex_heads[(static_cast<uint32_t>(addr >> 3) * 2654435761u) >> 24];
+}
+
+// Hold the table guard for lookup, accounting and unlinking. A sleeping waiter
+// pins the entry until it takes a grant. An early drop pins it by its count.
+MutexGrant* mutex_slot(uint64_t addr) {
+  auto& head = mutex_head(addr);
+  for (auto* slot = head; slot; slot = slot->next)
+    if (slot->addr == addr) return slot;
+  auto* slot = g_mutex_free;
+  if (slot) {
+    g_mutex_free = slot->next;
+  } else {
+    if (g_mutex_count == kMutexSlots) return nullptr;
+    slot = &g_mutex_grants[g_mutex_count++];
+  }
+  slot->addr = addr;
+  slot->waiters = 0;
+  slot->grants.store(0);
+  slot->next = head;
+  head = slot;
+  return slot;
+}
+
+void mutex_retire(MutexGrant* slot) {
+  if (slot->waiters || slot->grants.load()) return;
+  auto** link = &mutex_head(slot->addr);
+  while (*link != slot) link = &(*link)->next;
+  *link = slot->next;
+  slot->next = g_mutex_free;
+  g_mutex_free = slot;
 }
 
 // psynch read-write locks. libpthread keeps the lock's L/S/U sequence words and comes here
@@ -1155,10 +1209,11 @@ void reset_sync_after_fork() {
   memobj::reset_lock_after_fork();
   for (auto& w : g_ulock_waiters) w = {0, 0};
   g_ulock_waiters_lock.store(0);
-  for (auto& g : g_mutex_grants) {
-    g.addr.store(0);
-    g.grants.store(0);
-  }
+  // A sibling might have been changing a chain at fork. Discard all roots.
+  for (auto& head : g_mutex_heads) head = nullptr;
+  g_mutex_free = nullptr;
+  g_mutex_count = 0;
+  g_mutex_lock.clear();
   for (auto& q : g_rw_queues) q = RwQueue{};
   g_rw_lock.store(0);
 }
@@ -1166,24 +1221,39 @@ void reset_sync_after_fork() {
 namespace {
 
 Sys psynch_mutexwait(uint64_t m) {
-  MutexGrant* g = mutex_slot(m);
-  if (!g) return Sys::fail(d::ENOMEM_);
-  while (true) {
-    uint32_t v = g->grants.load();
-    if (v > 0) {
-      if (g->grants.compare_exchange_weak(v, v - 1)) return Sys::ok(0);
-      continue;
+  MutexGrant* slot;
+  {
+    MutexTableGuard guard;
+    slot = mutex_slot(m);
+    if (!slot) return Sys::fail(d::ENOMEM_);
+    ++slot->waiters;
+  }
+  for (;;) {
+    if (!slot->grants.load() && !exec_stop_requested())
+      syscall(SYS_futex, &slot->grants, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+    MutexTableGuard guard;
+    // A retiring peer must release its slot without consuming a handoff.
+    const bool retiring = exec_stop_requested();
+    if (!retiring) {
+      if (!slot->grants.load()) continue;
+      slot->grants.fetch_sub(1);
     }
-    syscall(SYS_futex, &g->grants, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
-    if (exec_stop_requested()) return Sys::fail(d::EINTR_);
+    --slot->waiters;
+    mutex_retire(slot);
+    return retiring ? Sys::fail(d::EINTR_) : Sys::ok(0);
   }
 }
 
 Sys psynch_mutexdrop(uint64_t m) {
-  MutexGrant* g = mutex_slot(m);
-  if (!g) return Sys::fail(d::ENOMEM_);
-  g->grants.fetch_add(1);
-  syscall(SYS_futex, &g->grants, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  MutexGrant* slot;
+  {
+    MutexTableGuard guard;
+    slot = mutex_slot(m);
+    if (!slot) return Sys::fail(d::ENOMEM_);
+    slot->grants.fetch_add(1);
+    if (!slot->waiters) return Sys::ok(0);
+  }
+  syscall(SYS_futex, &slot->grants, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
   return Sys::ok(0);
 }
 
@@ -1610,7 +1680,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     // and an ACL it is to carry. Ownership here is the guest's own record, kept beside the file
     // (an extended attribute, darwin::set_owner), and a new file takes its creator's
     // credentials there, so an explicit uid and gid are not acted on: the file is the caller's.
-    // No file here carries an ACL either, so xsecurity is unused, and the open is open(2)'s.
+    // The open path still ignores a creation-time ACL. Later chmod_extended can set one.
     case B_open_extended: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[4]));
     case B_openat: case B_openat_nocancel: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[3]));
     case B_dup: return duplicated(static_cast<int>(a[0]), dup(static_cast<int>(a[0])));
@@ -1674,18 +1744,19 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_stat64: case B_lstat64: case B_stat64_extended: case B_lstat64_extended: {
       // _extended: (path, stat*, xsecurity*, size_t* xsecurity_size) also gives the
-      // file's ACL. No file here has one: its size comes back 0.
+      // file's ACL, if requested.
       char hp[path::kMax];
       bool follow = n == B_stat64 || n == B_stat64_extended;
       if (int e = path::resolve(gstr(a[0]), follow, hp)) return Sys::fail(e);
       Sys r = do_stat(hp, follow, a[1]);
-      if (!r.err && (n == B_stat64_extended || n == B_lstat64_extended) && a[3]) memset(gp<void>(a[3]), 0, 8);
+      if (!r.err && (n == B_stat64_extended || n == B_lstat64_extended) && a[3])
+        return stat_security(hp, -1, follow, a[2], a[3]);
       return r;
     }
     case B_fstat64_extended: {
       uint64_t args[2] = {a[0], a[1]};
       Sys r = bsd(c, B_fstat64, args);
-      if (!r.err && a[3]) memset(gp<void>(a[3]), 0, 8);
+      if (!r.err && a[3]) return stat_security(nullptr, static_cast<int>(a[0]), true, a[2], a[3]);
       return r;
     }
     case B_fstatat64: {
@@ -1818,6 +1889,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         case 0x8004667eu: {  // FIONBIO
           int fd = static_cast<int>(a[0]), on = 0;
           memcpy(&on, gp<void>(a[2]), 4);
+          if (kevent::queue_flags(fd, on ? d::O_NONBLOCK_ : 0, d::O_NONBLOCK_) >= 0)
+            return Sys::fail(d::ENOTTY_);
           int fl = fcntl(fd, F_GETFL);
           if (fl < 0) return Sys::fail(d::err(errno));
           return host(fcntl(fd, F_SETFL, on ? fl | O_NONBLOCK : fl & ~O_NONBLOCK));
@@ -2319,9 +2392,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         // user-interactive instead; spawn's process type is not kept here to tell.
         uint64_t main_qos = 1u << (8 + 4 - 1) | 0xff, hint = 0x16f000000ull;
         memcpy(data + 16, &main_qos, 8);
-        memcpy(data + 40, &hint, 8);   // stack_addr_hint
-        uint32_t policy = 0x100 | 0;   // ulock-based mutexes, first-fit
-        memcpy(data + 48, &policy, 4);
+        // Darwin's packed registration data places the 64-bit hint right
+        // after mach_thread_self_offset. See iDroid #4779 and the
+        // pthread_defaults ABI test. The XNU default is first-fit on psynch.
+        uint32_t policy = 0;
+        memcpy(data + 36, &hint, 8);
+        memcpy(data + 44, &policy, 4);
       }
       // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT |
       // QOS_DEFAULT (no WORKLOOP: libdispatch then delivers events with kevent threads)

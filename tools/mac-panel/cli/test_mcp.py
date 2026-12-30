@@ -97,13 +97,16 @@ class MCP(unittest.TestCase):
         listed = self.rpc("tools/list")["result"]
         self.assertEqual(sorted(listed), ["tools"])
         names = [tool["name"] for tool in listed["tools"]]
-        self.assertEqual(names, ["devices", "screen", "tap", "press", "swipe", "drag", "type", "key", "open",
-                                 "rotate", "start", "stop", "install", "apps", "wait"])
+        legacy = ["devices", "screen", "tap", "press", "swipe", "drag", "type", "key", "open",
+                  "rotate", "start", "stop", "install", "apps", "wait"]
+        self.assertEqual([name for name in names if name in legacy], legacy)
+        self.assertEqual(len(names), len(set(names)))
         for tool in listed["tools"]:
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(set(tool["inputSchema"]["required"]) <= set(tool["inputSchema"]["properties"]))
         looking = {t["name"] for t in listed["tools"] if t["annotations"]["readOnlyHint"]}
-        self.assertEqual(looking, {"devices", "screen", "apps", "wait"})
+        self.assertEqual(looking, {"devices", "screen", "apps", "wait", "stacks", "crash",
+                                   "views", "classes", "log"})
 
     def test_an_unknown_legacy_version_gets_one_we_speak(self):
         result = self.rpc("initialize", {"protocolVersion": "1999-01-01", "capabilities": {}})["result"]
@@ -168,5 +171,7 @@ if __name__ == "__main__":
     else:
         built = tempfile.TemporaryDirectory()
         BINARY = os.path.join(built.name, "carryseed")
-        subprocess.run(["swiftc", "-O", os.path.join(HERE, "main.swift"), "-o", BINARY], check=True)
+        subprocess.run(["swiftc", "-O", *(os.path.join(HERE, name) for name in
+                                        ("main.swift", "TweakProject.swift", "AppProject.swift")),
+                        "-o", BINARY], check=True)
     unittest.main()

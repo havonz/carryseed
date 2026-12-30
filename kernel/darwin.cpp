@@ -167,6 +167,31 @@ bool is_immutable_system_path(const char* host_path) {
          match("/bin", 4) || match("/sbin", 5);
 }
 
+// A private attribute so that guest setxattr cannot impersonate an ACL change.
+static constexpr char kAcl[] = "user.idroid.acl";
+
+uint32_t read_acl(const char* path, int fd, bool follow, FileSecurity& acl) {
+  ssize_t n = fd >= 0 ? fgetxattr(fd, kAcl, &acl, sizeof acl)
+                      : follow ? getxattr(path, kAcl, &acl, sizeof acl)
+                               : lgetxattr(path, kAcl, &acl, sizeof acl);
+  if (n < FileSecurity::header || acl.count == UINT32_MAX || acl.size() != n) return 0;
+  return acl.size();
+}
+
+int write_acl(const char* path, int fd, bool follow, const void* data, uint32_t len) {
+  if (fd >= 0 ? is_macos_sealed_fd(fd) : is_macos_sealed_host_path(path)) return EROFS_;
+  int rc;
+  if (len) {
+    rc = fd >= 0 ? fsetxattr(fd, kAcl, data, len, 0)
+                 : follow ? setxattr(path, kAcl, data, len, 0) : lsetxattr(path, kAcl, data, len, 0);
+  } else {
+    rc = fd >= 0 ? fremovexattr(fd, kAcl)
+                 : follow ? removexattr(path, kAcl) : lremovexattr(path, kAcl);
+    if (rc && errno == ENODATA) return 0;
+  }
+  return rc ? err(errno) : 0;
+}
+
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) {
   if (host_path ? is_macos_sealed_host_path(host_path) : is_macos_sealed_fd(fd)) return EROFS_;
   struct ::stat st;

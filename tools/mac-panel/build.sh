@@ -36,7 +36,7 @@ printf 'let bridgeHelperDigest = "%s"\n' "$(shasum -a 256 < "$helper" | cut -d '
 swiftc -O "$source_dir/Profile.swift" -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" -framework AVFoundation -framework WebKit -module-cache-path "$module_cache" \
     "$source_dir/NetworkBridge.swift" "$module_cache/BridgeDigest.swift" \
     "$source_dir/DeviceChrome.swift" "$source_dir/Models.swift" "$source_dir/Devices.swift" "$source_dir/Snapshots.swift" "$source_dir/SnapshotsWindow.swift" "$source_dir/HomeWindow.swift" \
-    "$source_dir/DeviceFiles.swift" "$source_dir/FilesWindow.swift" \
+    "$source_dir/DeviceFiles.swift" "$source_dir/FilesWindow.swift" "$source_dir/AppStoreWindow.swift" "$source_dir/StoreCompatibility.swift" \
     "$source_dir/GuestVM.swift" "$source_dir/MapPicker.swift" "$source_dir/MotionSensors.swift" "$source_dir/SeedView.swift" \
     "$source_dir/CameraLink.swift" "$source_dir/ControlService.swift" "$source_dir/Assistant.swift" "$source_dir/AssistantRecord.swift" \
     "$source_dir/AssistantVoice.swift" "$source_dir/AssistantPanel.swift" "$source_dir/main.swift" -o "$output_dir/mac-panel"
@@ -52,8 +52,8 @@ cp "$source_dir/Info.plist" "$app/Info.plist"
 # The model table (tools/fwprep/devices.json: fwprep embeds it and the VM's image has it too),
 # which the binary just built must be able to read (Models.swift).
 mkdir -p "$app/Resources"
-table="$repo_dir/tools/fwprep/devices.json"
-cp "$table" "$app/Resources/devices.json"
+cp "$repo_dir/tools/fwprep/devices.json" "$app/Resources/devices.json"
+cp "$repo_dir/compatibility/compatibility.json" "$app/Resources/"
 # The skill for coding agents, which `carryseed skill` prints and installs.
 mkdir -p "$app/Resources/skills/carryseed"
 cp "$repo_dir/skills/carryseed/SKILL.md" "$app/Resources/skills/carryseed/SKILL.md"

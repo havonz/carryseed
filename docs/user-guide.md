@@ -446,9 +446,41 @@ The network has no password, so Settings calls it unsecured; what counts is how 
 
 ## Install an app
 
-Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. Apps
-downloaded from the App Store are encrypted and do not run: Carryseed says so when you add one,
+Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. An
+untreated App Store download is encrypted and does not run: Carryseed says so when you add one,
 before installing anything.
+
+On an iPhone or iPad window, choose **Device > Get App from App Store…** to search on your Mac and
+install an app through the optional `ipatool-rs` 0.7.0 or later. Carryseed shows the Homebrew
+commands to install the command-line tool and its desktop app. Sign in through IPATOOL-RS; the
+first sign-in can take a few minutes. Its desktop app also prepares this Mac's existing App Store
+authorization when an IPA needs it. You can close the IPATOOL-RS desktop app after signing in;
+Carryseed calls its command-line tool for searches and downloads. The account and private
+authorization stay on the Mac. Carryseed accepts the prepared IPA only after IPATOOL-RS reports
+complete plaintext verification. With a signed-in account, search starts in that account's Store
+region. The region picker also accepts a two-letter code for browsing other catalogs; downloads
+are available only in the account's region. The first version offers free apps only. An installed
+app can still depend on device features Carryseed does not yet provide. The window shows each
+download and installation stage; hover over **Signed in** for account details.
+
+Search by name or paste an `https://apps.apple.com/…/id…` link. Links use the selected browse
+region. Choose **Get and Install** for a free app. The download shows the bytes received and,
+when enough samples and a total size are available, the speed and estimated time left. If the
+device installation fails, use **Retry Installation** before changing the search or closing the
+window to reuse the prepared package. For a failed download, use **Retry Download**.
+
+Choose **Open App** to bring the device forward. When the device reports an installed version,
+the window also offers **Update** for a newer numeric store version or **Reinstall** otherwise.
+Both replace the app without first uninstalling it. Opening an installed app does not require
+another download.
+
+**App compatibility** shows local test records for the store version. **Verified** means the
+listed task passed, including after a device restart. **Limited** means a useful workflow
+works with a known restriction. **Fails** requires a reproduced failure on a clean device.
+**Untested** includes incomplete checks such as reaching sign-in without testing the app itself.
+Hover over a step for its outcome. Check the tested build number: store listings provide a
+version but may omit the build. Results for other models, package setups or versions appear
+under **Other test records**. The catalog ships with Carryseed and sends no reports.
 
 - Drop one or more `.ipa` files onto the window, or choose Device > Install App… (Command-O), or
   open the files with Carryseed from Finder. Several install one after another; the window shows
@@ -542,8 +574,11 @@ To undo less than everything, go back to a [snapshot](#snapshots) instead.
 iOS draws with Metal on your Mac's GPU, and the screen goes straight into the window
 ([details](mac-gpu.md)). Most system apps open and work, Maps included; Weather opens but shows
 no forecasts. Alerts of iOS's own appear when they are due (a timer in Clock); notifications
-an app's server sends (push) were not tested, so do not count on them. There is no Apple Account sign-in, so the App Store, iCloud and
-FaceTime do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
+an app's server sends (push) were not tested, so do not count on them. Apple Account sign-in is
+not built in. With a separate optional package, a RootHide iPhone Duo signed in and loaded App
+Store Today and Search; downloads, iCloud sync and FaceTime remain unverified
+([platform checks](apple-auth-platforms.md)). The full list is in
+[KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ## If something goes wrong
 

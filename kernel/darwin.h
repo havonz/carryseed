@@ -88,6 +88,25 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
 // cannot: Linux gives a link no user xattrs, and answers EPERM).
 uint32_t default_owner(const char* host_path, int fd = -1);
 int set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool follow = true, bool is_new = false);
+// Darwin sys/kauth.h: two GUIDs after the magic, then count, flags and up to 128 ACEs.
+// Like iDroid #5079, keep guest filesec metadata separate from Linux access checks.
+struct FileSecurity {
+  uint32_t magic = 0x012cc16d;
+  uint8_t guids[32] = {};
+  uint32_t count = UINT32_MAX;
+  uint32_t flags = 0;
+  uint8_t entries[128][24];
+  static constexpr uint32_t header = 44;
+  uint32_t size() const {
+    if (magic != 0x012cc16d) return 0;
+    if (count == UINT32_MAX) return header;
+    return count <= 128 ? header + count * 24 : 0;
+  }
+};
+static_assert(sizeof(FileSecurity) == FileSecurity::header + 128 * 24);
+uint32_t read_acl(const char* path, int fd, bool follow, FileSecurity& acl);
+int write_acl(const char* path, int fd, bool follow, const void* data, uint32_t len);
+
 // BSD file flags (chflags/fchflags, e.g. UF_DATAVAULT), persisted in user.idroid.flags.
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow = true);
 uint32_t get_guest_flags(const char* host_path, int fd, bool follow = true);

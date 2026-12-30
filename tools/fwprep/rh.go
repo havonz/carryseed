@@ -38,9 +38,9 @@ var rhInputs = []struct{ name, url, sha256 string }{
 		"420f72d1a62c9f884733cdefc596728469482a48858ec7ceca4d3ab2d3cba56c"},
 	// Since 0.10 the package manager is Irisin's roothide build (jbInputs says more); before,
 	// it was Bootstrap's sileo.deb.
-	{"wiki.qaq.irisin_5.2.1_iphoneos-arm64e.deb",
-		"https://github.com/Lakr233/Irisin/releases/download/v5.2.1/wiki.qaq.irisin_5.2.1_iphoneos-arm64e.deb",
-		"c71ea4df94af810ac2e9fd44a33e75cd251d69810bd1d1274fc0d07ae368fd15"},
+	{"wiki.qaq.irisin_5.2.2_iphoneos-arm64e.deb",
+		"https://github.com/Lakr233/Irisin/releases/download/v5.2.2/wiki.qaq.irisin_5.2.2_iphoneos-arm64e.deb",
+		"1e4603af785ac960e5e7e0982e13c48b8ce7adfd34097a6d491d1aa3476e5633"},
 }
 
 // roothide's Procursus's launchctl, for what jbLaunchctlInput is for in the rootless layout.
@@ -371,6 +371,9 @@ func rhRefresh(root, jb, sec, name string) error {
 	os.Chmod(filepath.Join(v, "tmp"), 0o777)
 	jbGuestMode(filepath.Join(v, "tmp"), 0o1777, true)
 	if err := jbVirtualPackages(root, filepath.Join(jb, "Library/dpkg/status"), "iphoneos-arm64e"); err != nil {
+		return err
+	}
+	if err := jbIrisinTrigger(jb, false); err != nil {
 		return err
 	}
 

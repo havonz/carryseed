@@ -37,6 +37,11 @@ namespace idroid {
 
 uint32_t g_log_mask = 0;
 
+// The test below only invokes zero on mapped, writable memory.
+extern "C" int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t value) {
+  return __atomic_compare_exchange_n(addr, expected, value, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+}
+
 void logf(const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
@@ -273,6 +278,24 @@ int main() {
   sa.sa_sigaction = segv_handler;
   sa.sa_flags = SA_SIGINFO;
   sigaction(SIGSEGV, &sa, nullptr);
+
+  // MADV_ZERO should release resident shared anonymous memory. Query
+  // residency before reading it back, since a read can populate it again.
+  {
+    constexpr size_t n = 4 * vm::kPage;
+    auto* bytes = static_cast<unsigned char*>(mmap(nullptr, n, PROT_READ | PROT_WRITE,
+                                                  MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+    if (bytes == MAP_FAILED) fatal("shared zero mapping");
+    memset(bytes, 0xab, n);
+    check(memobj::zero(reinterpret_cast<uint64_t>(bytes + vm::kPage), 2 * vm::kPage) == 0,
+          "zero a shared range");
+    unsigned char resident[n / 4096]{};
+    check(mincore(bytes, n, resident) == 0 && !(resident[vm::kPage / sysconf(_SC_PAGESIZE)] & 1),
+          "shared zero releases backing");
+    check(bytes[vm::kPage - 1] == 0xab && !bytes[vm::kPage] && !bytes[3 * vm::kPage - 1] &&
+          bytes[3 * vm::kPage] == 0xab, "shared zero preserves both edges");
+    munmap(bytes, n);
+  }
 
   // 0. What mach_vm_region answers of memory ikernel made for a message, as it is shared in part,
   // copied on write, protected and unmapped: the host's map at each step, met once.

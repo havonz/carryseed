@@ -10,7 +10,7 @@ firmware.
 ## Multiple iOS versions
 
 On an Apple silicon Mac with Xcode, the iOS SDK and a running arm64 Docker engine, put
-the signed upstream Carryseed 0.16.6 application in `work/runtime/Carryseed.app`, or
+the signed upstream Carryseed 0.17.5 application in `work/runtime/Carryseed.app`, or
 point `CARRYSEED_RUNTIME` to its location. From the repository root run
 
 ```sh

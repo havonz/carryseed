@@ -23,6 +23,7 @@
 #include "log.h"
 #include "memobj.h"
 #include "proc.h"
+#include "trap.h"
 #include "shm.h"
 #include "vm.h"
 
@@ -1319,6 +1320,17 @@ CopyoutMeta prepare_copyout_msg(Msg* m, uint32_t dest_id, uint64_t options) {
     drop_send(m->voucher);
     m->bits &= ~0x1F0000u;
   } else if (m->voucher) {
+    // Redeem for the receiving task, leaving other references to the original intact.
+    const auto sent = static_cast<uint32_t>(g->ports[m->voucher].kobj_data);
+    const auto received = trap::received_persona(sent);
+    if (sent != received) {
+      drop_send(m->voucher);
+      m->voucher = alloc_port(Kind::kKobj);
+      Port& v = g->ports[m->voucher];
+      v.kobj = mig::Kobj::kVoucher;
+      v.kobj_data = received;
+      v.srights = 1;
+    }
     meta.voucher_name = insert(m->voucher, R_SEND);
     m->bits |= static_cast<uint32_t>(R_SEND) << 16;
   }

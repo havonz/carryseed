@@ -162,7 +162,7 @@ func TestDNSJob(t *testing.T) {
 // the App Store's daemons, v15 duetexpertd and mobileassetd, v16 Wallet and Spotlight, and v19
 // still disabled bookassetd and kept lskdd.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -194,6 +194,99 @@ func TestPruneKeepsOwnJobs(t *testing.T) {
 	}
 	if doc["LaunchDaemons"].(map[string]any)[installerJobKey] == nil {
 		t.Error("installer job missing after prune")
+	}
+}
+
+// A package installed on one boot restores authentication jobs on the next;
+// turning packages off puts the firmware's pruned state back.
+func TestAuthPackageJobsFollowPackagesSwitch(t *testing.T) {
+	for _, label := range []string{"com.apple.akd", "com.apple.cloudd", "com.apple.bird"} {
+		t.Run(label, func(t *testing.T) { checkPackageJob(t, label) })
+	}
+}
+
+func checkPackageJob(t *testing.T, label string) {
+	t.Helper()
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	if err := os.MkdirAll(xpc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jobKey := "/System/Library/LaunchDaemons/" + label + ".plist"
+	job := map[string]any{"Label": label, "MachServices": map[string]any{label: true}}
+	cache := filepath.Join(xpc, "launchd.plist")
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{jobKey: job}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true, false} {
+		if err := disableDaemons(filepath.Join(root, "private/var/db/com.apple.xpc.launchd"), launchdProfile{auth: enabled}); err != nil {
+			t.Fatal(err)
+		}
+		if err := pruneLaunchdCacheAuth(root, enabled); err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		_, found := doc["LaunchDaemons"].(map[string]any)[jobKey]
+		if found != enabled {
+			t.Fatalf("enabled %t: job in launchd cache %t", enabled, found)
+		}
+		var disabled map[string]any
+		raw, err = os.ReadFile(filepath.Join(root, "private/var/db/com.apple.xpc.launchd/disabled.plist"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		if (disabled[label] == true) == enabled {
+			t.Fatalf("enabled %t: job disabled override %#v", enabled, disabled[label])
+		}
+	}
+}
+
+func TestAuthPackageFoundInEitherBootstrap(t *testing.T) {
+	for _, scheme := range []string{"rootless", "roothide"} {
+		t.Run(scheme, func(t *testing.T) {
+			root := t.TempDir()
+			if authPackageInstalled(root) {
+				t.Fatal("auth package found before install")
+			}
+			jb := filepath.Join(root, "private/var/jb")
+			if scheme == "roothide" {
+				name, err := rhNewName()
+				if err != nil {
+					t.Fatal(err)
+				}
+				jb = filepath.Join(rhBundleDir(root), name)
+			}
+			for _, rel := range []string{
+				"usr/lib/carryseed-auth/CarryseedAuth.dylib",
+				"usr/lib/carryseed-auth/AuthCompat.dylib",
+				"usr/libexec/idroid-anisetted",
+				"usr/libexec/idroid-nacd",
+			} {
+				path := filepath.Join(jb, rel)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("test"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if rel != "usr/libexec/idroid-nacd" && authPackageInstalled(root) {
+					t.Fatal("partial auth package enabled jobs")
+				}
+			}
+			if !authPackageInstalled(root) {
+				t.Fatal("auth package not found")
+			}
+		})
 	}
 }
 

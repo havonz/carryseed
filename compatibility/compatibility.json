@@ -1,0 +1,133 @@
+{
+  "schema": 1,
+  "hostChip": "Apple M6",
+  "macOS": "27.3",
+  "toolVersion": "0.7.0",
+  "checks": [
+    {
+      "name": "Goodnotes",
+      "storeID": 1444383602,
+      "bundleID": "com.goodnotesapp.x",
+      "version": "7.2.4",
+      "build": "4071316.28944067",
+      "date": "2026-12-28",
+      "deviceName": "iPhone Duo",
+      "environment": {
+        "model": "iPhone19,4",
+        "osBuild": "24B91034",
+        "packages": "RootHide",
+        "carryseed": "0.17.2",
+        "build": "152"
+      },
+      "task": "Reached the sign-in screen again after restarting the device.",
+      "limitation": "Sign-in required to test notebook editing.",
+      "install": "pass",
+      "launch": "pass",
+      "use": "blocked",
+      "reboot": "pass",
+      "reviewed": true,
+      "usable": false,
+      "cleanFailures": 0
+    },
+    {
+      "name": "iVim",
+      "storeID": 1266544660,
+      "bundleID": "com.terrychou.ivim",
+      "version": "2.55",
+      "build": "4",
+      "date": "2026-12-28",
+      "deviceName": "iPhone Duo",
+      "environment": {
+        "model": "iPhone19,4",
+        "osBuild": "24B91034",
+        "packages": "RootHide",
+        "carryseed": "0.17.2",
+        "build": "152"
+      },
+      "task": "Entered text, saved a file and read it back after restarting the device.",
+      "limitation": "",
+      "install": "pass",
+      "launch": "pass",
+      "use": "pass",
+      "reboot": "pass",
+      "reviewed": true,
+      "usable": true,
+      "cleanFailures": 0
+    },
+    {
+      "name": "TradingView",
+      "storeID": 1205990992,
+      "bundleID": "com.tradingview.tradingviewapp",
+      "version": "2.146.1",
+      "build": "2",
+      "date": "2026-12-28",
+      "deviceName": "iPhone Duo",
+      "environment": {
+        "model": "iPhone19,4",
+        "osBuild": "24B91034",
+        "packages": "RootHide",
+        "carryseed": "0.17.2",
+        "build": "152"
+      },
+      "task": "Reached the sign-in screen again after restarting the device.",
+      "limitation": "Sign-in required to test a watchlist.",
+      "install": "pass",
+      "launch": "pass",
+      "use": "blocked",
+      "reboot": "pass",
+      "reviewed": true,
+      "usable": false,
+      "cleanFailures": 0
+    },
+    {
+      "name": "iVim",
+      "storeID": 1266544660,
+      "bundleID": "com.terrychou.ivim",
+      "version": "2.55",
+      "build": "4",
+      "date": "2026-12-28",
+      "deviceName": "iPhone 14",
+      "environment": {
+        "model": "iPhone14,7",
+        "osBuild": "24B156",
+        "packages": "Stock",
+        "carryseed": "0.17.2",
+        "build": "152"
+      },
+      "task": "Entered text, saved a file and read it back after restarting the device.",
+      "limitation": "",
+      "install": "pass",
+      "launch": "pass",
+      "use": "pass",
+      "reboot": "pass",
+      "reviewed": true,
+      "usable": true,
+      "cleanFailures": 0
+    },
+    {
+      "name": "iVim",
+      "storeID": 1266544660,
+      "bundleID": "com.terrychou.ivim",
+      "version": "2.55",
+      "build": "4",
+      "date": "2026-12-28",
+      "deviceName": "iPad mini",
+      "environment": {
+        "model": "iPad14,1",
+        "osBuild": "24B156",
+        "packages": "Stock",
+        "carryseed": "0.17.2",
+        "build": "152"
+      },
+      "task": "Entered text, saved a file and read it back after restarting the device.",
+      "limitation": "",
+      "install": "pass",
+      "launch": "pass",
+      "use": "pass",
+      "reboot": "pass",
+      "reviewed": true,
+      "usable": true,
+      "cleanFailures": 0
+    }
+  ]
+}

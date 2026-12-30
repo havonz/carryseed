@@ -97,6 +97,8 @@ const char* boot_session_uuid();
 bool set_jetsam_priority(int32_t pid, int32_t priority);
 // True for core iOS/macOS system daemons that shed_under_pressure() must never kill.
 bool is_protected_daemon(const char* path);
+// Memory pressure selection, ordered from idle to last resort. Negative means keep.
+int pressure_tier(const char* path, int available_pct, bool has_priority, int priority);
 // Finds children of this process that died without saying so (see proc.cpp). Returns
 // whether it has children that run.
 bool poll_children();
@@ -164,6 +166,7 @@ inline constexpr uint32_t kSystemPersona = 99;  // PERSONA_SYSTEM_UID
 // The mobile user's personal persona, which the persona table starts with (bsd_misc.cpp).
 inline constexpr uint32_t kMobilePersona = 1000;
 uint32_t persona_of_pid(int32_t pid);
+uint32_t self_persona();
 // The audit session id (au_asid_t) of this process or another (default 100000).
 int32_t asid();
 void set_asid(int32_t id);

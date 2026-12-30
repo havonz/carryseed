@@ -254,6 +254,39 @@ static void necp_monitor() {
   close(second);
   close(replacement);
   check("NECP last close removes watch", fcntl(route_source, F_GETFD) == -1 && errno == EBADF);
+  // With no default route, only listeners and local endpoints remain
+  // usable. Check the selected interface too, both offline and online.
+  auto route = [](const uint8_t* params, size_t size, unsigned flags, bool local) {
+    auto o = call(B_necp_open, {});
+    if (o.err) return false;
+    memcpy(gmem + kData, params, size);
+    auto add = call(B_necp_client_action, {o.v0, 1, G(kAddr), 16, G(kData), size});
+    auto copy = call(B_necp_client_action, {o.v0, 4, G(kAddr), 16, G(2048), 256});
+    trap::net_fd_closed(o.v0);
+    close(int(o.v0));
+    if (add.err || copy.err || copy.v0 < 39) return false;
+    auto* out = gmem + 2048;
+    uint32_t actual;
+    memcpy(&actual, out + 5, 4);
+    return actual == flags && (!local || (copy.v0 >= 48 && out[39] == 5 && out[44] == 1));
+  };
+  uint8_t v4[22] = {13,17,0,0,0,32,16,2,0,0,127,0,0,1};
+  uint8_t v6[34] = {12,29,0,0,0,128,28,30};
+  v6[29] = 1;
+  const uint8_t lo[] = {9,4,0,0,0,'l','o','0',0};
+  const uint8_t listener[] = {250,4,0,0,0,8,0,0,0};
+  check("NECP loopback offline", route(v4, sizeof v4, 0x23, true) &&
+        route(v6, sizeof v6, 0x23, true) && route(lo, sizeof lo, 0x23, true));
+  check("NECP listener offline", route(listener, sizeof listener, 0x20, false));
+  check("NECP truncated sockaddr", route(v4, sizeof v4 - 1, 0, false));
+  v6[24] = v6[25] = 255;
+  v6[26] = 127;
+  check("NECP mapped loopback", route(v6, sizeof v6, 0x23, true));
+  v4[10] = 192;
+  check("NECP external offline", route(v4, sizeof v4, 0, false));
+  route_source = -1;  // last close above removed the test inotify source
+  check("NECP route restored", publish_route(true) && route(v4, sizeof v4, 0x100024, false) &&
+        route(lo, sizeof lo, 0x23, true));
   unlink((std::string(dir) + "/network-v4").c_str());
   rmdir(test_root.c_str());
   rmdir(dir);

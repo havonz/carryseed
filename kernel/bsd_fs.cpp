@@ -211,7 +211,7 @@ uint32_t cmn_size(int bit) {
 // with the guest's modes, extended attributes and (unless the caller is to own the copy)
 // owners. APFS shares the blocks; here a reflink is tried and otherwise the data is
 // copied. Returns a Darwin errno.
-int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
+int clone_tree(const char* src, const char* dst, bool own, bool copy_acl, int depth = 0) {
   struct stat st;
   if (lstat(src, &st) != 0) return d::err(errno);
   struct stat guest = st;
@@ -233,7 +233,7 @@ int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
       char s2[path::kMax], d2[path::kMax];
       if (snprintf(s2, sizeof s2, "%s/%s", src, de->d_name) >= static_cast<int>(sizeof s2) ||
           snprintf(d2, sizeof d2, "%s/%s", dst, de->d_name) >= static_cast<int>(sizeof d2)) { e = d::ENAMETOOLONG_; break; }
-      if ((e = clone_tree(s2, d2, own, depth + 1))) break;
+      if ((e = clone_tree(s2, d2, own, copy_acl, depth + 1))) break;
     }
     closedir(dir);
     if (e) return e;
@@ -280,6 +280,13 @@ int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
       if (strncmp(names + i, "user.", 5) != 0 || strncmp(names + i, "user.idroid.", 12) == 0) continue;
       ssize_t v = lgetxattr(src, names + i, value, sizeof value);
       if (v >= 0) lsetxattr(dst, names + i, value, static_cast<size_t>(v), 0);
+    }
+    if (copy_acl) {
+      d::FileSecurity acl;
+      uint32_t len = d::read_acl(src, -1, false, acl);
+      if (len) {
+        if (int e = d::write_acl(dst, -1, false, &acl, len)) return e;
+      }
     }
     uint32_t gperms = guest.st_mode & 07777;
     uint32_t hperms = (st.st_mode & 07777) | (S_ISDIR(st.st_mode) ? 0700 : 0600);
@@ -453,7 +460,12 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
       case 0x40000: o.put32(d::get_guest_flags(fd >= 0 ? nullptr : host_path, fd, !nofollow)); break;
       case 0x80000: case 0x100000: o.put32(0); break;
       case 0x200000: o.put32(7); break;  // user access: R|W|X
-      case 0x400000: o.ref("", 0); break;
+      case 0x400000: {
+        d::FileSecurity acl;
+        uint32_t len = d::read_acl(host_path, fd, !nofollow, acl);
+        o.ref(&acl, len);
+        break;
+      }
       case 0x800000: case 0x1000000: { uint8_t z[16] = {}; o.put(z, 16); break; }
       case 0x2000000: o.put64(st.st_ino); break;
       case 0x4000000: o.put64(parent_ino); break;
@@ -580,8 +592,48 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
 }
 
 int xattr_name(const char* darwin_name, char* out, size_t cap) {
+  if (!strcmp(darwin_name, "idroid.acl")) return d::EPERM_;
   int n = snprintf(out, cap, "user.%s", darwin_name);
   return n > 0 && static_cast<size_t>(n) < cap ? 0 : d::ENAMETOOLONG_;
+}
+
+// Darwin sys/kauth.h: a null filesec leaves the ACL alone, 1 removes it.
+// Copy the header once before trusting its variable-sized payload.
+__attribute__((noinline)) Sys chmod_extended(const char* path, int fd, const uint64_t* a) {
+  d::FileSecurity acl;
+  uint32_t len = 0;
+  if (a[4] > 1) {
+    if (a[4] > UINT64_MAX - sizeof acl) return Sys::fail(d::EFAULT_);
+    if (!copy_in(&acl, a[4], acl.header)) return Sys::fail(d::EFAULT_);
+    len = acl.size();
+    if (!len) return Sys::fail(d::EINVAL_);
+    if (len > acl.header && !copy_in(acl.entries, a[4] + acl.header, len - acl.header))
+      return Sys::fail(d::EFAULT_);
+    if (acl.count == UINT32_MAX) len = 0;
+  }
+  struct stat st;
+  if ((fd >= 0 ? fstat(fd, &st) : stat(path, &st))) return Sys::fail(d::err(errno));
+  d::apply_guest_mode(st, path, fd);
+  const auto& cr = proc::cred();
+  uint32_t uid = static_cast<uint32_t>(a[1]), gid = static_cast<uint32_t>(a[2]);
+  const bool change_owner = uid != proc::kAuthIdNone || gid != proc::kAuthIdNone;
+  if (uid == proc::kAuthIdNone) uid = st.st_uid;
+  if (gid == proc::kAuthIdNone) gid = st.st_gid;
+  if ((a[4] || change_owner) && cr.euid &&
+      (st.st_uid != cr.euid || uid != st.st_uid || (gid != st.st_gid && gid != cr.egid)))
+    return Sys::fail(d::EPERM_);
+  if ((a[4] || change_owner) && (d::get_guest_flags(path, fd) & 0x00060006u)) return Sys::fail(d::EPERM_);
+  if (a[4] && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) {
+    if (int e = d::write_acl(path, fd, true, &acl, len)) return Sys::fail(e);
+  }
+  if (change_owner) {
+    if (int e = d::set_owner(path, fd, uid, gid)) return Sys::fail(e);
+  }
+  uint32_t mode = static_cast<uint32_t>(a[3]);
+  if (mode != UINT32_MAX) {
+    if (int e = d::set_guest_mode(path, fd, mode)) return Sys::fail(e);
+  }
+  return Sys::ok();
 }
 
 // ---- setattrlist ------------------------------------------------------------------------
@@ -621,9 +673,9 @@ bool guest_may_write(const struct stat& st, const proc::Cred& cr) {
 // link, which is what O_SYMLINK opens, is the link: nothing here follows, and what Linux
 // refuses such a descriptor directly it does through its name.)
 //
-// Kept: the owner, the group, the mode, the flags, the access and the modification time.
-// The other attributes that can be set (creation, change and backup time, Finder info, an
-// ACL, the protection class, ...) have no place on the host: they are validated, unpacked
+// Kept: the owner, the group, the mode, the flags, the ACL, the access and the modification time.
+// The other attributes that can be set (creation, change and backup time, Finder info,
+// the protection class, ...) have no place on the host: they are validated, unpacked
 // and dropped, which is what XNU's vnode_setattr does on a file system that has none.
 Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64_t options) {
   char host_path[32];
@@ -648,6 +700,8 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   // Unpack: the attributes in the order of their bits, each rounded up to 4 bytes.
   uint64_t off = 0;
   bool has_times = false, has_uid = false, has_gid = false, has_mode = false, has_flags = false;
+  const uint8_t* acl = nullptr;
+  uint32_t acl_len = 0;
   bool mode_given = false, owner_given = false;
   struct timespec ts[2] = {{0, UTIME_OMIT}, {0, UTIME_OMIT}};  // access, modification
   uint32_t new_uid = 0, new_gid = 0, new_mode = 0, new_flags = 0, dropped = 0;
@@ -691,7 +745,7 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
         // 16-byte ids, then the ACL: a count, flags, entries of 24 bytes; a count of -1 is
         // no ACL, and no entries: the reference's length is that of the whole, a length up
         // to the count is refused, tests/abi/setattrlist.c). XNU takes none that is not
-        // whole, and neither does this, though the ACL itself is not kept.
+        // whole, and neither does this.
         int32_t ref_off;
         uint32_t ref_len, magic, count;
         memcpy(&ref_off, p, 4);
@@ -706,7 +760,8 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
         if (magic != 0x012cc16du || (!no_acl && count > 128) || whole != ref_len ||
             static_cast<uint64_t>(start) + whole > size)
           return Sys::fail(d::EINVAL_);
-        dropped |= 1u << b;
+        acl = data + start;
+        acl_len = no_acl ? 0 : ref_len;
         break;
       }
       default: dropped |= 1u << b; break;
@@ -728,6 +783,7 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   const bool is_link = S_ISLNK(st.st_mode);
   const bool root = cr.euid == 0;
   const bool owner = root || is_link || st.st_uid == cr.euid;
+  if (acl && !owner) return Sys::fail(d::EPERM_);
   // Any time for the owner; for the others only the current one (utimes(NULL), which
   // libsystem marks with FSOPT_UTIMES_NULL), and only on a file they may write.
   if (has_times && !owner && (!(options & kFsoptUtimesNull) || !guest_may_write(st, cr)))
@@ -766,9 +822,13 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   // changes one of those flags. The host knows nothing of them: they are checked here.
   constexpr uint32_t kNoChange = 0x2u | 0x4u | 0x20000u | 0x40000u;
   if ((old_flags & kNoChange) && !(has_flags && ((new_flags ^ old_flags) & kNoChange)) &&
-      (has_times || has_mode || has_uid || has_gid || has_flags))
+      (has_times || has_mode || has_uid || has_gid || has_flags || acl))
     return Sys::fail(d::EPERM_);
 
+  if (acl && !is_link) {
+    if (d::is_macos_sealed_fd(held)) return Sys::fail(d::EROFS_);
+    if (int e = d::write_acl(host_path, fd, follow, acl, acl_len)) return Sys::fail(e);
+  }
   if ((has_uid || has_gid) && !is_link) {
     if (int e = d::set_owner(host_path, fd, has_uid ? new_uid : st.st_uid, has_gid ? new_gid : st.st_gid, follow))
       return Sys::fail(e);
@@ -889,7 +949,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       struct stat st;
       if (lstat(hp2, &st) == 0) { *out = Sys::fail(d::EEXIST_); return true; }
       // Only root keeps the source's owners; anyone else owns the copy.
-      e = clone_tree(hp, hp2, (fl & 2) || proc::cred().euid != 0);
+      e = clone_tree(hp, hp2, (fl & 2) || proc::cred().euid != 0, fl & 4);
       ILOG(kLoad, "clonefile %s -> %s flags %#x: %d", hp, hp2, fl, e);
       *out = e ? Sys::fail(e) : Sys::ok();
       return true;
@@ -942,14 +1002,12 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       return true;
     }
-    case B_chmod_extended: {
-      // (path, uid, gid, mode, xsecurity): -1 leaves an id or the mode alone; ACLs are
-      // not kept.
-      if ((e = at(d::AT_FDCWD_, a[0], true, hp))) { *out = Sys::fail(e); return true; }
-      if (d::is_macos_sealed_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
-      int r = 0;
-      if (static_cast<int32_t>(a[3]) != -1) r = d::set_guest_mode(hp, -1, static_cast<uint32_t>(a[3]));
-      *out = r ? Sys::fail(r) : Sys::ok();
+    case B_chmod_extended: case B_fchmod_extended: {
+      bool byfd = n == B_fchmod_extended;
+      if (!byfd && (e = at(d::AT_FDCWD_, a[0], true, hp))) { *out = Sys::fail(e); return true; }
+      int fd = byfd ? static_cast<int>(a[0]) : -1;
+      if (byfd && fd < 0) { *out = Sys::fail(d::EBADF_); return true; }
+      *out = chmod_extended(byfd ? nullptr : hp, fd, a);
       return true;
     }
     case B_chmod: case B_fchmodat: {
@@ -959,36 +1017,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = r ? Sys::fail(r) : Sys::ok();
       return true;
     }
-    case B_fchmod: case B_fchmod_extended: {
+    case B_fchmod: {
       int fd = static_cast<int>(a[0]);
       uint32_t mode = static_cast<uint32_t>(a[1]);
-      if (n == B_fchmod_extended) {
-        // (fd, uid, gid, mode, filesec). SDK sys/kauth.h: KAUTH_FILESEC_NONE
-        // (NULL) leaves the ACL alone. XNU also accepts the sentinel 1.
-        // No ACL or an empty ACL needs no storage here.
-        if (a[4] > 1) {
-          struct { uint32_t magic; uint8_t guids[32]; uint32_t count, flags; } fs;
-          if (!copy_in(&fs, a[4], sizeof fs)) { *out = Sys::fail(d::EFAULT_); return true; }
-          if (fs.magic != 0x012cc16d) { *out = Sys::fail(d::EINVAL_); return true; }
-          if (fs.count && fs.count != UINT32_MAX) { *out = Sys::fail(d::ENOTSUP_); return true; }
-        }
-        struct stat st;
-        if (fstat(fd, &st) != 0) { *out = Sys::fail(d::err(errno)); return true; }
-        uint32_t uid = static_cast<uint32_t>(a[1]), gid = static_cast<uint32_t>(a[2]);
-        if (uid != proc::kAuthIdNone || gid != proc::kAuthIdNone) {
-          d::apply_guest_mode(st, nullptr, fd);
-          if (uid == proc::kAuthIdNone) uid = st.st_uid;
-          if (gid == proc::kAuthIdNone) gid = st.st_gid;
-          const auto& cr = proc::cred();
-          if (cr.euid && (st.st_uid != cr.euid || uid != st.st_uid || (gid != st.st_gid && gid != cr.egid))) {
-            *out = Sys::fail(d::EPERM_);
-            return true;
-          }
-          if ((e = d::set_owner(nullptr, fd, uid, gid))) { *out = Sys::fail(e); return true; }
-        }
-        mode = static_cast<uint32_t>(a[3]);
-        if (mode == UINT32_MAX) { *out = Sys::ok(); return true; }
-      }
       if (fd < 0) { *out = Sys::fail(d::EBADF_); return true; }
       int r = d::set_guest_mode(nullptr, fd, mode);
       *out = r ? Sys::fail(r) : Sys::ok();

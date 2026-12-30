@@ -1,0 +1,667 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 29 Dec 2026 01:01:01 -0800
+Subject: [PATCH] metal: lower bounded GL branches, discarded fragments and
+ indexed vectors
+
+Compile conditional and looping GL stages through verified AIR and Metal source. Guard dynamic indices and bound dispatch passes. Exercise conditional back edges and whole-vector bounds using synthetic inputs.
+
+Upstream-Status: Pending
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/gpu/gl.rs | 593 +++++++++++++++++---------
+ 1 file changed, 400 insertions(+), 193 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/gl.rs b/crates/reims-vgpu-metal/src/gpu/gl.rs
+index 7c524bdf13064eed316b5fec43a684b3dd12ff82..16f2546d48c404401398ece2ea3752856345be90 100644
+--- a/crates/reims-vgpu-metal/src/gpu/gl.rs
++++ b/crates/reims-vgpu-metal/src/gpu/gl.rs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
+ //! The iOS GL renderer's unversioned single-stage libraries are unsafe to
+ //! pass to the native binary loader. Decode them with the same verified AIR
+-//! frontend as the Vulkan backend and emit MSL for a bounded straight-line
++//! frontend as the Vulkan backend and emit MSL for a bounded control-flow
+ //! subset. No identifiers or source fragments come from guest strings.
+ //! Unsupported operations keep the original refusal.
+ use metal2vulkan_air::{
+@@ -16,6 +16,7 @@ fn ty(m: &Module, t: TypeId) -> Option<String> {
+     Some(match m.types().get(t)? {
+         Type::Float => "float".into(),
+         Type::Half => "half".into(),
++        Type::Int(1) => "bool".into(),
+         Type::Int(32) => "uint".into(),
+         Type::Vector {
+             elem,
+@@ -89,6 +90,21 @@ fn interface(t: String, attr: &str) -> String {
+         t
+     }
+ }
++// The declared uniform range is in bytes. Never round a partial vector up
++// or allow a runtime index to fetch outside that range.
++enum Index {
++    Constant(u64),
++    Runtime(String),
++}
++fn uniform(arg: u32, bytes: u32, index: Index) -> Option<String> {
++    let count = bytes / 16;
++    match index {
++        Index::Constant(i) if i < u64::from(count) => Some(format!("a{arg}[{i}]")),
++        Index::Runtime(i) if count > 0 => Some(format!("({i}<{count}u?a{arg}[{i}]:float4(0))")),
++        _ => None,
++    }
++}
++
+ fn stage(m: &Module, e: &EntryPoint) -> Option<String> {
+     let f = m.func(e.func)?;
+     let b = f.body.as_ref()?;
+@@ -178,10 +194,22 @@ fn stage(m: &Module, e: &EntryPoint) -> Option<String> {
+         output_types.insert(i, interface(ty(m, t)?, &attr));
+         writeln!(outputs, "{} f{i} [[{attr}]];", interface(ty(m, t)?, &attr)).ok()?;
+     }
+-    // Only forward fallthroughs and a single final return. Local storage
+-    // is scalar, vector or a small fixed array. Uniform access is checked
+-    // against the declared buffer size before emitting a constant index.
+-    let mut block = 0;
++    // Keep SSA temporaries visible across branches. A forward jump skips guards
++    // until its destination. A back edge starts another pass, bounded even for
++    // input with no reachable return. Straight-line stages need no dispatch.
++    let flow = b.blocks.iter().any(|(id, _)| {
++        b.block_insts(id).any(|(_, i)| match i.kind {
++            InstKind::CondBr { .. } => true,
++            InstKind::Br { dest, .. } => dest.raw() != id.raw() + 1,
++            _ => false,
++        })
++    });
++    let mut projected = std::collections::BTreeMap::<InstId, String>::new();
++    let mut locals = String::new();
++    let mut code = String::new();
++    if flow {
++        code.push_str("uint pc=0; for(uint pass=0;pass<128;++pass){\n");
++    }
+     let uint = |x| {
+         if let Value::Const(k) = x {
+             if let Const::Int(i) = m.consts().get(k)?.value {
+@@ -193,210 +221,334 @@ fn stage(m: &Module, e: &EntryPoint) -> Option<String> {
+             None
+         }
+     };
+-    for (id, inst) in b.insts.iter() {
+-        let n = id.raw();
+-        let v = |x: &Value| value(m, *x);
+-        let lane = |vec: &Value, x: &Value| {
+-            let Type::Vector { len, .. } = m.types().get(m.value_ty(e.func, *vec)?)? else {
+-                return None;
++    for (bb, _) in b.blocks.iter() {
++        if flow {
++            writeln!(code, "if(pc=={}u){{", bb.raw()).ok()?;
++        }
++        for (id, inst) in b.block_insts(bb) {
++            let n = id.raw();
++            let v = |x: &Value| value(m, *x);
++            let lane = |vec: &Value, x: &Value| {
++                let Type::Vector { len, .. } = m.types().get(m.value_ty(e.func, *vec)?)? else {
++                    return None;
++                };
++                let index = uint(*x)?;
++                (index < u64::from(*len)).then_some(index)
+             };
+-            let index = uint(*x)?;
+-            (index < u64::from(*len)).then_some(index)
+-        };
+-        let expr = match &inst.kind {
+-            InstKind::Br { dest, .. } if dest.raw() == block + 1 => {
+-                block += 1;
+-                continue;
+-            }
+-            InstKind::Alloca { ty: t, count, .. } if uint(*count)? == 1 => {
+-                if let Type::Array {
+-                    elem,
+-                    len: len @ 1..=16,
+-                } = m.types().get(*t)?
++            let expr = match &inst.kind {
++                InstKind::Br { dest, .. } => {
++                    if flow {
++                        writeln!(code, "pc={}u;", dest.raw()).ok()?;
++                    }
++                    continue;
++                }
++                InstKind::CondBr { c, t, f, .. } => {
++                    writeln!(code, "pc={}?{}u:{}u;", v(c)?, t.raw(), f.raw()).ok()?;
++                    continue;
++                }
++                InstKind::Alloca { ty: t, count, .. } if uint(*count)? == 1 => {
++                    // A dead aggregate needs no storage. Loads and projections below
++                    // accept only supported types.
++                    if matches!(m.types().get(*t)?, Type::Struct { .. }) {
++                        continue;
++                    }
++                    if let Type::Array {
++                        elem,
++                        len: len @ 1..=16,
++                    } = m.types().get(*t)?
++                    {
++                        writeln!(locals, "{} v{n}[{len}]={{}};", ty(m, *elem)?).ok()?;
++                        continue;
++                    }
++                    writeln!(locals, "{} v{n}={{}};", ty(m, *t)?).ok()?;
++                    continue;
++                }
++                InstKind::Store {
++                    ptr: Value::Inst(ptr),
++                    val,
++                    volatile: false,
++                    atomic: None,
++                    ..
++                } if matches!(
++                    b.insts.get(*ptr)?.kind,
++                    InstKind::Alloca { .. }
++                        | InstKind::Gep {
++                            base: Value::Inst(_),
++                            ..
++                        }
++                ) =>
+                 {
+-                    writeln!(body, "{} v{n}[{len}]={{}};", ty(m, *elem)?).ok()?;
++                    writeln!(
++                        code,
++                        "{}={};",
++                        projected
++                            .get(ptr)
++                            .cloned()
++                            .unwrap_or_else(|| format!("v{}", ptr.raw())),
++                        v(val)?
++                    )
++                    .ok()?;
+                     continue;
+                 }
+-                writeln!(body, "{} v{n}={{}};", ty(m, *t)?).ok()?;
+-                continue;
+-            }
+-            InstKind::Store {
+-                ptr: Value::Inst(ptr),
+-                val,
+-                volatile: false,
+-                atomic: None,
+-                ..
+-            } if matches!(
+-                b.insts.get(*ptr)?.kind,
+-                InstKind::Alloca { .. }
+-                    | InstKind::Gep {
++                InstKind::Load {
++                    ptr: Value::Inst(ptr),
++                    volatile: false,
++                    atomic: None,
++                    ..
++                } => match &b.insts.get(*ptr)?.kind {
++                    InstKind::Alloca { ty, .. } if *ty == inst.ty => format!("v{}", ptr.raw()),
++                    InstKind::Gep {
+                         base: Value::Inst(_),
+                         ..
++                    } => projected
++                        .get(ptr)
++                        .cloned()
++                        .unwrap_or_else(|| format!("v{}", ptr.raw())),
++                    InstKind::Gep { src_ty, .. } if *src_ty == inst.ty => format!("v{}", ptr.raw()),
++                    InstKind::Gep {
++                        base: Value::Arg(_),
++                        ..
++                    } if matches!(m.types().get(inst.ty)?, Type::Int(32)) => {
++                        format!("as_type<uint>(v{}.x)", ptr.raw())
+                     }
+-            ) =>
+-            {
+-                writeln!(body, "v{}={};", ptr.raw(), v(val)?).ok()?;
+-                continue;
+-            }
+-            InstKind::Load {
+-                ptr: Value::Inst(ptr),
+-                volatile: false,
+-                atomic: None,
+-                ..
+-            } => match &b.insts.get(*ptr)?.kind {
+-                InstKind::Alloca { ty, .. } if *ty == inst.ty => format!("v{}", ptr.raw()),
++                    InstKind::Gep { .. } if ty(m, inst.ty)? == "float3" => {
++                        format!("v{}.xyz", ptr.raw())
++                    }
++                    InstKind::Gep { .. } if ty(m, inst.ty)? == "float2" => {
++                        format!("v{}.xy", ptr.raw())
++                    }
++                    InstKind::Gep { .. } if matches!(m.types().get(inst.ty)?, Type::Float) => {
++                        format!("v{}.x", ptr.raw())
++                    }
++                    _ => return None,
++                },
+                 InstKind::Gep {
+-                    base: Value::Inst(_),
++                    src_ty,
++                    base: Value::Inst(j),
++                    indices,
+                     ..
+-                } => format!("v{}", ptr.raw()),
+-                InstKind::Gep { src_ty, .. } if *src_ty == inst.ty => format!("v{}", ptr.raw()),
+-                InstKind::Gep { .. } if ty(m, inst.ty)? == "float3" => {
+-                    format!("v{}.xyz", ptr.raw())
++                } => {
++                    let [zero, k] = indices.as_ref() else {
++                        return None;
++                    };
++                    let Type::Array { len, .. } = m.types().get(*src_ty)? else {
++                        return None;
++                    };
++                    if !matches!(b.insts.get(*j)?.kind,InstKind::Alloca{ty,..} if ty==*src_ty)
++                        || uint(*zero)? != 0
++                    {
++                        return None;
++                    }
++                    if let Some(idx) = uint(*k) {
++                        if idx >= *len {
++                            return None;
++                        }
++                        writeln!(locals, "thread auto &v{n}=v{}[{idx}];", j.raw()).ok()?;
++                    } else if matches!(m.types().get(m.value_ty(e.func, *k)?)?, Type::Int(32)) {
++                        writeln!(locals, "uint v{n}=0;").ok()?;
++                        writeln!(code, "v{n}=min({},{}u);", v(k)?, len.checked_sub(1)?).ok()?;
++                        projected.insert(id, format!("v{}[v{n}]", j.raw()));
++                    } else {
++                        return None;
++                    }
++                    continue;
+                 }
+-                InstKind::Gep { .. } if ty(m, inst.ty)? == "float2" => format!("v{}.xy", ptr.raw()),
+-                InstKind::Gep { .. } if matches!(m.types().get(inst.ty)?, Type::Float) => {
+-                    format!("v{}.x", ptr.raw())
++                InstKind::Gep {
++                    src_ty,
++                    base: Value::Arg(arg),
++                    indices,
++                    ..
++                } => {
++                    let [idx] = indices.as_ref() else { return None };
++
++                    let input = e.params.iter().find(|p| p.param == arg.raw())?;
++                    let ParamRole::Buffer(buf) = input.role else {
++                        return None;
++                    };
++                    if ty(m, *src_ty)? != "float4" {
++                        return None;
++                    }
++                    let index = if let Some(i) = uint(*idx) {
++                        Index::Constant(i)
++                    } else if matches!(m.types().get(m.value_ty(e.func, *idx)?)?, Type::Int(32)) {
++                        Index::Runtime(v(idx)?)
++                    } else {
++                        return None;
++                    };
++                    uniform(arg.raw(), buf.buffer_size?, index)?
+                 }
+-                _ => return None,
+-            },
+-            InstKind::Gep {
+-                src_ty,
+-                base: Value::Inst(j),
+-                indices,
+-                ..
+-            } => {
+-                let [zero, k] = indices.as_ref() else {
+-                    return None;
+-                };
+-                let Type::Array { len, .. } = m.types().get(*src_ty)? else {
+-                    return None;
+-                };
+-                if !matches!(b.insts.get(*j)?.kind,InstKind::Alloca{ty,..} if ty==*src_ty)
+-                    || uint(*zero)? != 0
+-                    || uint(*k)? >= *len
++                InstKind::ShuffleVector { a, b: x, mask } => {
++                    let Type::Vector { len, .. } = m.types().get(m.value_ty(e.func, *a)?)? else {
++                        return None;
++                    };
++                    let name = ty(m, inst.ty)?;
++                    let mut lanes = vec![];
++                    for k in mask {
++                        let j = (*k)?;
++                        lanes.push(format!("{}[{}]", v(if j < *len { a } else { x })?, j % len))
++                    }
++                    format!("{name}({})", lanes.join(","))
++                }
++                InstKind::Call(call) => {
++                    let Callee::Air { decl, .. } = call.callee else {
++                        return None;
++                    };
++                    let name = m.symbols().as_str(m.func(decl)?.name)?;
++                    let is_zero = |x: &Value| matches!(x, Value::Const(k) if m.consts().get(*k).is_some_and(|c| matches!(c.value,Const::Null|Const::Int(0)|Const::Float(0))));
++                    match (name, &*call.args) {
++                        (
++                            "air.sample_texture_2d.v4f16" | "air.sample_texture_2d.v4f32",
++                            [tex, samp, uv, rest @ ..],
++                        ) if rest.len() == 6 && rest.iter().all(is_zero) => {
++                            let t = if name.ends_with("16") {
++                                "half4"
++                            } else {
++                                "float4"
++                            };
++                            format!("{t}({}.sample({},float2({})))", v(tex)?, v(samp)?, v(uv)?)
++                        }
++                        ("air.discard_fragment", []) if kind == "fragment" => {
++                            code.push_str("discard_fragment();\n");
++                            continue;
++                        }
++                        ("air.convert.f.f32.s.i32", [x]) => {
++                            format!("float(as_type<int>({}))", v(x)?)
++                        }
++                        ("air.fast_powr.f32", [x, y]) => format!("powr({},{})", v(x)?, v(y)?),
++                        (
++                            "air.dot.v2f32" | "air.dot.v3f16" | "air.dot.v3f32" | "air.dot.v4f32",
++                            [x, y],
++                        ) => format!("dot({},{})", v(x)?, v(y)?),
++                        (
++                            "air.clamp.f32" | "air.clamp.f16" | "air.clamp.v3f32"
++                            | "air.clamp.v4f16" | "air.clamp.v3f16" | "air.clamp.v4f32",
++                            [x, y, z],
++                        ) => format!("clamp({},{},{})", v(x)?, v(y)?, v(z)?),
++                        ("air.fast_fmax.v3f32" | "air.fast_fmax.f32" | "air.fmax.f16", [x, y]) => {
++                            format!("fmax({},{})", v(x)?, v(y)?)
++                        }
++                        ("air.mix.f16" | "air.mix.v3f16" | "air.mix.v4f32", [x, y, z]) => {
++                            format!("mix({},{},{})", v(x)?, v(y)?, v(z)?)
++                        }
++                        ("air.fabs.f32", [x]) => format!("fabs({})", v(x)?),
++                        ("air.sqrt.f16" | "air.fast_sqrt.f32", [x]) => format!("sqrt({})", v(x)?),
++                        ("air.convert.f.f16.u.i32", [x]) => format!("half({})", v(x)?),
++                        _ => return None,
++                    }
++                }
++                InstKind::ExtractValue {
++                    agg: Value::Inst(j),
++                    indices,
++                } if **indices == [0] && matches!(b.insts.get(*j)?.kind, InstKind::Call(_)) => {
++                    format!("v{}", j.raw())
++                }
++                InstKind::FCmp { pred, a, b, .. } => {
++                    let op = match pred {
++                        FloatPredicate::Oge => ">=",
++                        FloatPredicate::Ogt => ">",
++                        FloatPredicate::Olt => "<",
++                        FloatPredicate::Ole => "<=",
++                        FloatPredicate::Oeq => "==",
++                        _ => return None,
++                    };
++                    format!("{} {op} {}", v(a)?, v(b)?)
++                }
++                InstKind::ICmp { pred, a, b, .. }
++                    if matches!(m.types().get(m.value_ty(e.func, *a)?)?, Type::Int(32)) =>
+                 {
+-                    return None;
++                    let op = match pred {
++                        IntPredicate::Sge => ">=",
++                        IntPredicate::Slt => "<",
++                        IntPredicate::Ne => "!=",
++                        _ => return None,
++                    };
++                    format!("as_type<int>({}) {op} as_type<int>({})", v(a)?, v(b)?)
+                 }
+-                writeln!(body, "thread auto &v{n}=v{}[{}];", j.raw(), uint(*k)?).ok()?;
+-                continue;
+-            }
+-            InstKind::Gep {
+-                src_ty,
+-                base: Value::Arg(arg),
+-                indices,
+-                ..
+-            } => {
+-                let [idx] = indices.as_ref() else { return None };
+-                let index = uint(*idx)?;
+-                let input = e.params.iter().find(|p| p.param == arg.raw())?;
+-                let ParamRole::Buffer(buf) = input.role else {
+-                    return None;
+-                };
+-                if ty(m, *src_ty)? != "float4" || index >= u64::from(buf.buffer_size?) / 16 {
+-                    return None;
++                InstKind::Cast {
++                    op: CastOp::ZExt,
++                    v: x,
++                } => format!("{}({})", ty(m, inst.ty)?, v(x)?),
++                InstKind::BinOp { op, a, b, .. } => {
++                    let sym = match op {
++                        BinOp::Xor => "^",
++                        BinOp::And => "&",
++                        BinOp::Add | BinOp::FAdd => "+",
++                        BinOp::Sub | BinOp::FSub => "-",
++                        BinOp::FMul => "*",
++                        BinOp::FDiv => "/",
++                        _ => return None,
++                    };
++                    format!("{} {sym} {}", v(a)?, v(b)?)
+                 }
+-                format!("a{}[{index}]", arg.raw())
+-            }
+-            InstKind::ShuffleVector { a, b: x, mask } => {
+-                let Type::Vector { len, .. } = m.types().get(m.value_ty(e.func, *a)?)? else {
+-                    return None;
+-                };
+-                let name = ty(m, inst.ty)?;
+-                let mut lanes = vec![];
+-                for k in mask {
+-                    let j = (*k)?;
+-                    lanes.push(format!("{}[{}]", v(if j < *len { a } else { x })?, j % len))
++                InstKind::FNeg { v: x, .. } => format!("-{}", v(x)?),
++                InstKind::ExtractElement { vec, idx } => {
++                    format!("{}[{}]", v(vec)?, lane(vec, idx)?)
+                 }
+-                format!("{name}({})", lanes.join(","))
+-            }
+-            InstKind::Call(call) => {
+-                let Callee::Air { decl, .. } = call.callee else {
+-                    return None;
+-                };
+-                let name = m.symbols().as_str(m.func(decl)?.name)?;
+-                match (name,&*call.args){
+- ("air.sample_texture_2d.v4f16"|"air.sample_texture_2d.v4f32",[tex,samp,uv,rest @ ..]) if rest.len()==6 && rest.iter().all(|x|matches!(x,Value::Const(k) if m.consts().get(*k).is_some_and(|c|matches!(c.value,Const::Null|Const::Int(0)|Const::Float(0)))))=>{
+- let t=if name.ends_with("16"){"half4"}else{"float4"};
+- format!("{t}({}.sample({},float2({})))",v(tex)?,v(samp)?,v(uv)?)
+- }
+- ("air.dot.v3f16"|"air.dot.v3f32"|"air.dot.v4f32",[x,y])=>format!("dot({},{})",v(x)?,v(y)?),
+- ("air.clamp.f32"|"air.clamp.f16"|"air.clamp.v3f32"|"air.clamp.v4f16"|"air.clamp.v3f16"|"air.clamp.v4f32",[x,y,z])=>format!("clamp({},{},{})",v(x)?,v(y)?,v(z)?),
+- ("air.fast_fmax.v3f32"|"air.fast_fmax.f32"|"air.fmax.f16",[x,y])=>format!("fmax({},{})",v(x)?,v(y)?),
+- ("air.mix.f16"|"air.mix.v3f16"|"air.mix.v4f32",[x,y,z])=>format!("mix({},{},{})",v(x)?,v(y)?,v(z)?),
+- ("air.fabs.f32",[x])=>format!("fabs({})",v(x)?),
+- ("air.sqrt.f16"|"air.fast_sqrt.f32",[x])=>format!("sqrt({})",v(x)?),
+- ("air.convert.f.f16.u.i32",[x])=>format!("half({})",v(x)?),
+- _=>return None
+- }
+-            }
+-            InstKind::ExtractValue {
+-                agg: Value::Inst(j),
+-                indices,
+-            } if **indices == [0] && matches!(b.insts.get(*j)?.kind, InstKind::Call(_)) => {
+-                format!("v{}", j.raw())
+-            }
+-            InstKind::FCmp {
+-                pred: FloatPredicate::Oge,
+-                a,
+-                b,
+-                ..
+-            } => format!("{}>={}", v(a)?, v(b)?),
+-            InstKind::Cast {
+-                op: CastOp::ZExt,
+-                v: x,
+-            } => format!("{}({})", ty(m, inst.ty)?, v(x)?),
+-            InstKind::BinOp { op, a, b, .. } => {
+-                let sym = match op {
+-                    BinOp::FAdd => "+",
+-                    BinOp::FSub => "-",
+-                    BinOp::FMul => "*",
+-                    BinOp::FDiv => "/",
+-                    _ => return None,
+-                };
+-                format!("{} {sym} {}", v(a)?, v(b)?)
+-            }
+-            InstKind::FNeg { v: x, .. } => format!("-{}", v(x)?),
+-            InstKind::ExtractElement { vec, idx } => format!("{}[{}]", v(vec)?, lane(vec, idx)?),
+-            InstKind::InsertElement { vec, elt, idx } => {
+-                writeln!(
+-                    body,
+-                    "auto v{n}={};v{n}[{}]={};",
+-                    v(vec)?,
+-                    lane(vec, idx)?,
+-                    v(elt)?
+-                )
+-                .ok()?;
+-                continue;
+-            }
+-            InstKind::Cast {
+-                op: CastOp::FPExt | CastOp::FPTrunc,
+-                v: x,
+-            } => format!("{}({})", ty(m, inst.ty)?, v(x)?),
+-            InstKind::InsertValue { agg, val, indices } => {
+-                let [i] = indices.as_ref() else { return None };
+-                let prev = match agg {
+-                    Value::Const(k) if matches!(m.consts().get(*k)?.value, Const::Undef) => {
+-                        "Outputs{}".into()
+-                    }
+-                    _ => v(agg)?,
+-                };
+-                writeln!(
+-                    body,
+-                    "auto v{n}={prev};v{n}.f{i}={}({});",
+-                    output_types.get(i)?,
+-                    v(val)?
+-                )
+-                .ok()?;
+-                continue;
+-            }
+-            InstKind::Ret(Some(x)) => {
+-                writeln!(body, "return Outputs{{{}}};", v(x)?).ok()?;
+-                continue;
+-            }
+-            _ => return None,
+-        };
+-        writeln!(body, "auto v{n}={expr};").ok()?;
++                InstKind::InsertElement { vec, elt, idx } => {
++                    writeln!(locals, "{} v{n}={{}};", ty(m, inst.ty)?).ok()?;
++                    writeln!(
++                        code,
++                        "v{n}={};v{n}[{}]={};",
++                        v(vec)?,
++                        lane(vec, idx)?,
++                        v(elt)?
++                    )
++                    .ok()?;
++                    continue;
++                }
++                InstKind::Cast {
++                    op: CastOp::FPExt | CastOp::FPTrunc,
++                    v: x,
++                } => format!("{}({})", ty(m, inst.ty)?, v(x)?),
++                InstKind::InsertValue { agg, val, indices } => {
++                    let [i] = indices.as_ref() else { return None };
++                    writeln!(locals, "Outputs v{n}={{}};").ok()?;
++                    let prev = match agg {
++                        Value::Const(k) if matches!(m.consts().get(*k)?.value, Const::Undef) => {
++                            "Outputs{}".into()
++                        }
++                        _ => v(agg)?,
++                    };
++                    writeln!(
++                        code,
++                        "v{n}={prev};v{n}.f{i}={}({});",
++                        output_types.get(i)?,
++                        v(val)?
++                    )
++                    .ok()?;
++                    continue;
++                }
++                InstKind::Ret(Some(x)) => {
++                    writeln!(code, "return Outputs{{{}}};", v(x)?).ok()?;
++                    continue;
++                }
++                _ => return None,
++            };
++            let name = match &inst.kind {
++                InstKind::Gep {
++                    base: Value::Arg(_),
++                    ..
++                } => "float4".into(),
++                InstKind::Call(_) if matches!(m.types().get(inst.ty)?, Type::Struct { .. }) => {
++                    let Type::Struct { fields, .. } = m.types().get(inst.ty)? else {
++                        return None;
++                    };
++                    ty(m, *fields.first()?)?
++                }
++                _ => ty(m, inst.ty)?,
++            };
++            writeln!(locals, "{name} v{n}={{}};").ok()?;
++            writeln!(code, "v{n}={expr};").ok()?;
++        }
++        if flow {
++            code.push_str("}\n");
++        }
+     }
++    if flow {
++        code.push_str("}return Outputs{};\n");
++    }
++    body.push_str(&locals);
++    body.push_str(&code);
+     Some(format!(
+         "#include <metal_stdlib>\nusing namespace metal;\nstruct Inputs{{{inputs}}};\nstruct Outputs{{{outputs}}};\n{kind} Outputs rgfx_gl_entry({}){{\n{body}}}",
+         args.join(",")
+@@ -466,4 +618,59 @@ mod tests {
+         assert_eq!(name, "user(gl293b2023696e636c756465)");
+         assert!(varying(&UserKey(vec![0; 49].into_boxed_slice())).is_none());
+     }
++
++    // Generate the IR here: no compiled application shaders are test fixtures.
++    #[test]
++    fn conditional_jump_and_back_edge_have_a_bounded_dispatch() {
++        let mut m = build::ModuleBuilder::new();
++        let boolean = m.int(1);
++        let scalar = m.float();
++        let result = m.vector(scalar, 4);
++        let sig = m.fn_ty(result, &[]);
++        let zero = Value::Const(m.constant(result, Const::Null));
++        let yes = m.const_int(boolean, 1);
++        let mut f = m.define("test", sig);
++        let head = f.block();
++        let body = f.block();
++        let end = f.block();
++        f.br(head);
++        f.switch_to(head);
++        f.cond_br(yes, end, body);
++        f.switch_to(body);
++        f.br(head);
++        f.switch_to(end);
++        f.ret(Some(zero));
++        let entry = EntryPoint {
++            func: f.finish(),
++            stage: Stage::Vertex { patch: None },
++            params: vec![],
++            outputs: vec![OutputBinding {
++                field: 0,
++                role: OutputRole::Position { invariant: false },
++                shared: false,
++                predicate: None,
++                ty: ArgTypeInfo::default(),
++                name: None,
++            }],
++            name: air::error::DiagName::new("test"),
++            user_annotation: None,
++            mismatched_component_counts: false,
++        };
++        let source = stage(&m.finish().unwrap(), &entry).unwrap();
++        assert!(source.contains("pass<128"));
++        assert!(source.contains("pc=1u?3u:2u;"));
++        assert_eq!(source.matches("pc=1u;").count(), 2);
++        assert!(source.contains("return Outputs{float4(0)}"));
++    }
++
++    #[test]
++    fn uniform_bounds_are_in_whole_vectors() {
++        assert!(uniform(1, 15, Index::Runtime("v2".into())).is_none());
++        assert!(uniform(1, 31, Index::Constant(1)).is_none());
++        assert_eq!(uniform(1, 32, Index::Constant(1)).as_deref(), Some("a1[1]"));
++        assert_eq!(
++            uniform(1, 47, Index::Runtime("v2".into())).as_deref(),
++            Some("(v2<2u?a1[v2]:float4(0))")
++        );
++    }
+ }

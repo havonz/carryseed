@@ -12,9 +12,12 @@ static NSString *probe(void) {
   if (!group) {
     [lines addObject:@"group: no container"];
   } else {
+    NSURL *marker = [group URLByAppendingPathComponent:@"app.txt"];
+    NSString *previous = [NSString stringWithContentsOfURL:marker encoding:NSUTF8StringEncoding error:NULL];
+    [lines addObject:[previous hasPrefix:@"from the app at "] ? @"prior write: found" : @"prior write: absent"];
     NSError *err;
     BOOL ok = [[NSString stringWithFormat:@"from the app at %@\n", NSDate.date]
-        writeToURL:[group URLByAppendingPathComponent:@"app.txt"] atomically:YES
+        writeToURL:marker atomically:YES
           encoding:NSUTF8StringEncoding error:&err];
     [lines addObject:ok ? @"group: written" : [NSString stringWithFormat:@"group: %@", err.localizedDescription]];
     NSString *w = [NSString stringWithContentsOfURL:[group URLByAppendingPathComponent:@"widget.txt"]

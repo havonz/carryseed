@@ -549,7 +549,12 @@ func disableDaemons(dir string, profile launchdProfile) error {
 	for _, label := range launchdReenabledLabels {
 		delete(disabled, label)
 	}
-	for _, label := range disabledLabels(profile.watch, profile.vision) {
+	if profile.auth {
+		for label := range authJobLabels {
+			delete(disabled, label)
+		}
+	}
+	for _, label := range disabledLabelsAuth(profile.watch, profile.vision, profile.auth) {
 		disabled[label] = true
 	}
 	if profile.d27Build == "22G100" {

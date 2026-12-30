@@ -19,7 +19,7 @@ Signed-off-by: Everett <everettjf@live.com>
  .../include/reims_graphics_wire_sizes.h       |   1 +
  crates/reims-vgpu-graphics/src/wire.rs        |  81 ++++++
  crates/reims-vgpu-graphics/tests/header.rs    |   6 +
- crates/reims-vgpu-metal/src/gpu/desc.rs       |  49 +++-
+ crates/reims-vgpu-metal/src/gpu/desc.rs       |  51 +++-
  crates/reims-vgpu-metal/src/gpu/device.rs     |  88 +++++-
  .../reims-vgpu-metal/src/gpu/encode_render.rs |  96 +++++--
  crates/reims-vgpu-metal/src/gpu/icb.rs        |   2 +-
@@ -55,7 +55,7 @@ Signed-off-by: Everett <everettjf@live.com>
  .../src/RgfxAcceleratorUserClientContexts.cpp |   2 +
  guest/kext/src/RgfxSubmitGate.hpp             |   2 +
  guest/kext/src/RgfxUserClientABI.hpp          |   2 +
- 40 files changed, 1185 insertions(+), 172 deletions(-)
+ 40 files changed, 1187 insertions(+), 172 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 index c995c578bbd3398f81a22e25a75bd246a8c280cc..027f8503e7d8657cdcc06e13ee5a69ee417d7d22 100644
@@ -295,7 +295,7 @@ index 569e0bf32ce97e38f12ebf9bbf2c952a5d90b73d..2fd1e5f870d070dabd88dfc1203ba37b
  CHECK(sizeof(RgfxPipelineReflection) + sizeof(RgfxMeshPipelineReflection) == 104);
  CHECK(RGFX_OP_RENDER_SET_OBJECT_BUFFERS == 0x1051);
 diff --git a/crates/reims-vgpu-metal/src/gpu/desc.rs b/crates/reims-vgpu-metal/src/gpu/desc.rs
-index 2207ff47a7a67a7f04f354d469a57b59479fa0ac..5f77384daba599c71aed228b913e01ad319c9125 100644
+index 2207ff47a7a67a7f04f354d469a57b59479fa0ac..dc7b91e605fdb9065e63100eab12a51b05923545 100644
 --- a/crates/reims-vgpu-metal/src/gpu/desc.rs
 +++ b/crates/reims-vgpu-metal/src/gpu/desc.rs
 @@ -36,9 +36,9 @@ use reims_vgpu_vulkan::core::platform::types::{MtlSamplePosition, MtlSize};
@@ -320,7 +320,7 @@ index 2207ff47a7a67a7f04f354d469a57b59479fa0ac..5f77384daba599c71aed228b913e01ad
  
  /// `MTLIndirectCommandBufferDescriptor *`.
  pub type MetalIcbDescriptor = Obj<MTLIndirectCommandBufferDescriptor>;
-@@ -842,6 +844,47 @@ pub fn private_render_state_available() -> bool {
+@@ -842,6 +844,49 @@ pub fn private_render_state_available() -> bool {
      })
  }
  
@@ -338,10 +338,12 @@ index 2207ff47a7a67a7f04f354d469a57b59479fa0ac..5f77384daba599c71aed228b913e01ad
 +    msg::get("setTileFunction:", || unsafe {
 +        o.setTileFunction(desc.tile.get())
 +    });
-+    let attachments = o.colorAttachments();
++    let attachments = msg::get("colorAttachments", || o.colorAttachments());
 +    for &(index, format) in &desc.color_pixel_formats {
 +        // SAFETY: the decoder bounds colour indices to the eight descriptor slots.
-+        let attachment = unsafe { attachments.objectAtIndexedSubscript(index.to_usize()) };
++        let attachment = msg::get("objectAtIndexedSubscript:", || unsafe {
++            attachments.objectAtIndexedSubscript(index.to_usize())
++        });
 +        msg::get("setPixelFormat:", || {
 +            attachment.setPixelFormat(MTLPixelFormat(format.to_usize()))
 +        });

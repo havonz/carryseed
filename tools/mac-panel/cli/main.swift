@@ -170,7 +170,7 @@ let tools: [[String: Any]] = [
          required: ["action"]),
     tool("uninstall", "Uninstall an app", "Remove an app that was installed (not one of the system's own), with its data. The user is asked first.",
          ["bundle": ["type": "string", "description": "The app's bundle identifier, from `apps` or `install`."] as [String: Any]], required: ["bundle"]),
-    tool("apps", "List apps", "The apps on a running device: name, bundle identifier, and whether it is iOS's own or installed.", readOnly: true),
+    tool("apps", "List apps", "The apps on a running device: name, bundle identifier, whether it is iOS's own or installed, and version and build for installed apps when available.", readOnly: true),
     tool("wait", "Wait for text", "Wait until a piece of text is on the screen (or, with gone, no longer on it), then answer with the frame number and where the text is. Fails after the timeout.",
          ["text": ["type": "string", "description": "The text to wait for."] as [String: Any],
           "gone": ["type": "boolean", "description": "Wait until it is no longer on the screen."] as [String: Any],

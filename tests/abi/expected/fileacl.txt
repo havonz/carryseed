@@ -1,0 +1,19 @@
+initial: stat=0 size=44 count=4294967295 rights=0
+initial attributes: attr=0 len=0
+set: result=0 errno=0
+present: stat=0 size=68 count=1 rights=128
+present attributes: attr=0 len=68
+short: result=0 errno=0 size=68 magic=0
+oversize: result=-1 errno=22
+empty: stat=0 size=44 count=0 rights=0
+empty attributes: attr=0 len=44
+remove: result=0 errno=0
+removed: stat=0 size=44 count=4294967295 rights=0
+removed attributes: attr=0 len=0
+set by attribute: result=0 errno=0
+attribute: stat=0 size=68 count=1 rights=128
+attribute attributes: attr=0 len=68
+sentinel: result=0 errno=0
+after sentinel: stat=0 size=44 count=4294967295 rights=0
+after sentinel attributes: attr=0 len=0
+end: reached

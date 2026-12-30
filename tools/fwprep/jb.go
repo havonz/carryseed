@@ -48,9 +48,9 @@ var jbInputs = []struct{ name, url, sha256 string }{
 	{"bootstrap-iphoneos-arm64.tar.zst",
 		"https://apt.procurs.us/bootstraps/1900/bootstrap-iphoneos-arm64.tar.zst",
 		"8354c3aa1ecdad8ebc47d9a76dfca6f830a2b757278068bd33b98bf1d638a9cb"},
-	{"wiki.qaq.irisin_5.2.1_iphoneos-arm64.deb",
-		"https://github.com/Lakr233/Irisin/releases/download/v5.2.1/wiki.qaq.irisin_5.2.1_iphoneos-arm64.deb",
-		"a9ffad49db64510ec9137a347ec0380f92f2e52568579a604373290072a20343"},
+	{"wiki.qaq.irisin_5.2.2_iphoneos-arm64.deb",
+		"https://github.com/Lakr233/Irisin/releases/download/v5.2.2/wiki.qaq.irisin_5.2.2_iphoneos-arm64.deb",
+		"d018308216dba42ee084eea5a18617efee920c101fa2736b1c53690eb726111c"},
 }
 
 // jbHasApp tells whether the package manager's package left an app in jb's Applications.
@@ -791,6 +791,9 @@ func jbRefresh(root, jb string) error {
 	if err := jbVirtualPackages(root, filepath.Join(jb, "Library/dpkg/status"), "iphoneos-arm64"); err != nil {
 		return err
 	}
+	if err := jbIrisinTrigger(jb, true); err != nil {
+		return err
+	}
 	if err := jbTweakLayout(jb); err != nil {
 		return err
 	}
@@ -857,6 +860,72 @@ func jbRefresh(root, jb string) error {
 		}
 	}
 	return nil
+}
+
+// jbIrisinTrigger asks dpkg to refresh the registered apps when Irisin replaces
+// its daemon during a self-update. The installer then copies the new app before
+// the old instance asks irisind to register itself. A separate virtual package
+// leaves the bootstrap's launchctl maintainer scripts and other triggers alone.
+func jbIrisinTrigger(jb string, rootless bool) error {
+	dpkg := filepath.Join(jb, "Library/dpkg")
+	statusPath := filepath.Join(dpkg, "status")
+	status, err := os.ReadFile(statusPath)
+	if err != nil {
+		return err
+	}
+	installed := false
+	for _, stanza := range strings.Split(string(status), "\n\n") {
+		if strings.HasPrefix(stanza, "Package: wiki.qaq.irisin\n") &&
+			strings.Contains(stanza+"\n", "\nStatus: install ok installed\n") {
+			installed = true
+			break
+		}
+	}
+	if !installed {
+		return nil
+	}
+	const pkg = "carryseed-irisin-refresh"
+	if !bytes.Contains(append([]byte{'\n'}, status...), []byte("\nPackage: "+pkg+"\n")) {
+		status = jbEndStanza(status)
+		status = append(status, []byte("Package: "+pkg+"\nStatus: install ok installed\nPriority: optional\nSection: System\nMaintainer: Carryseed\nArchitecture: all\nVersion: 1.0\nDescription: Refresh Irisin registration after an update\n")...)
+		if err := jbWriteAtomic(statusPath, status, 0o644); err != nil {
+			return err
+		}
+	}
+	info := filepath.Join(dpkg, "info")
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		return err
+	}
+	if err := jbWriteAtomic(filepath.Join(info, pkg+".list"), nil, 0o644); err != nil {
+		return err
+	}
+	daemon, shell, uicache := "/usr/libexec/irisind", "/bin/sh", "/usr/bin/uicache"
+	if rootless {
+		daemon, shell, uicache = "/var/jb"+daemon, "/var/jb/bin/sh", "/var/jb/usr/bin/uicache"
+	}
+	if err := jbWriteAtomic(filepath.Join(info, pkg+".triggers"), []byte("interest-noawait "+daemon+"\n"), 0o644); err != nil {
+		return err
+	}
+	postinst := "#!" + shell + "\n[ \"$1\" = triggered ] && " + uicache + " -a\nexit 0\n"
+	if err := jbWriteAtomic(filepath.Join(info, pkg+".postinst"), []byte(postinst), 0o755); err != nil {
+		return err
+	}
+	file := filepath.Join(dpkg, "triggers/File")
+	entries, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	line := daemon + " " + pkg + "/noawait"
+	for _, existing := range strings.Split(string(entries), "\n") {
+		if existing == line {
+			return nil
+		}
+	}
+	if len(entries) > 0 && entries[len(entries)-1] != '\n' {
+		entries = append(entries, '\n')
+	}
+	entries = append(entries, []byte(line+"\n")...)
+	return jbWriteAtomic(file, entries, 0o644)
 }
 
 // Apps start with iOS's own PATH, which has no /var/jb, and a terminal (NewTerm's login -p)
@@ -1024,10 +1093,44 @@ func jbVirtualPackages(root, statusPath, arch string) error {
 		}
 		updated += add.String()
 	}
+	updated = jbAllowIrisinManager(updated)
 	if updated == string(raw) {
 		return nil
 	}
 	return jbWriteAtomic(statusPath, []byte(updated), 0o644)
+}
+
+// Procursus's essential package accepts Sileo, Zebra, Cydia or OpenSSH as its package manager,
+// but not Irisin. Irisin's dependency resolver then refuses every update, including its own.
+// Add the installed Irisin as another choice in that existing alternatives group. Keep the
+// bootstrap's other dependencies and leave devices using another manager alone.
+func jbAllowIrisinManager(status string) string {
+	stanzas := strings.Split(status, "\n\n")
+	haveIrisin := false
+	for _, stanza := range stanzas {
+		if strings.HasPrefix(stanza, "Package: wiki.qaq.irisin\n") &&
+			strings.Contains(stanza+"\n", "\nStatus: install ok installed\n") {
+			haveIrisin = true
+			break
+		}
+	}
+	if !haveIrisin {
+		return status
+	}
+	for i, stanza := range stanzas {
+		if !strings.HasPrefix(stanza, "Package: essential\n") ||
+			!strings.Contains(stanza+"\n", "\nStatus: install ok installed\n") {
+			continue
+		}
+		lines := strings.Split(stanza, "\n")
+		for j, line := range lines {
+			if strings.HasPrefix(line, "Depends: ") && !strings.Contains(line, "wiki.qaq.irisin") {
+				lines[j] = strings.Replace(line, " | openssh-server", " | openssh-server | wiki.qaq.irisin", 1)
+			}
+		}
+		stanzas[i] = strings.Join(lines, "\n")
+	}
+	return strings.Join(stanzas, "\n\n")
 }
 
 // jbTweakLayout makes usr/lib/TweakInject the directory and Library/MobileSubstrate/

@@ -34,7 +34,7 @@ packages (choose **Off**, then **Remove Packages…**, below).
 1. In **Settings > Packages**, choose **Rootless** or **RootHide** and confirm, then choose
    **Restart iOS**.
 2. On that start, Carryseed downloads the bootstrap (Procursus's, or for RootHide RootHide's),
-   Irisin 5.2.1 from its GitHub release and Procursus's `launchctl`, about 26 MB in all, and
+   Irisin 5.2.2 from its GitHub release and Procursus's `launchctl`, about 26 MB in all, and
    checks each file against a fixed SHA-256. Nothing of theirs ships inside the
    app. The download happens once; if it is interrupted, the next start goes on with it.
 3. Irisin appears on the Home Screen. Its welcome screens offer two recommended repositories,
@@ -259,6 +259,10 @@ jailbreak parts.
   the same: Carryseed's installer had registered it before Irisin tried. **Rebuild Icons** is not
   needed. Rootless has neither since 0.16.6; on a device whose packages were set up before,
   update Irisin in Irisin first.
+- Carryseed's Irisin refresh trigger registers a new Irisin copy after a self-update. On test
+  devices, updating from 5.2.1 to 5.2.2 left the saved repositories available on first reopening,
+  and Irisin installed another package without restarting iOS. This was checked on rootless and
+  RootHide, including a cold restart afterward.
 - A package's app opened within a few seconds of being installed still runs from the copy. Irisin
   in that state says "You can browse, but not install": close it and open it again.
 - iOS is not a phone here: tweaks that need hardware Carryseed does not have (cellular, Face ID,

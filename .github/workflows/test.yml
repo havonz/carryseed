@@ -81,6 +81,8 @@ jobs:
         run: scripts/build.sh
       - name: Host tests
         run: scripts/test-host.sh build
+      - name: Installer service tests
+        run: python3 docker/test_install.py
       - name: ikernel of the base
         env:
           EVENT: ${{ github.event_name }}
@@ -162,6 +164,19 @@ jobs:
           echo "empty root: exit $?"
           sudo dmesg 2>/dev/null | tail -5
           exit 0
+
+  cli:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Carryseed command protocol tests
+        run: python3 tools/mac-panel/cli/test_mcp.py
+      - name: Store catalog and offline store tests
+        run: |
+          swiftc -parse-as-library tools/mac-panel/AppStoreWindow.swift tools/mac-panel/StoreCompatibility.swift \
+            tests/store/StoreTests.swift -o "$RUNNER_TEMP/store-tests"
+          "$RUNNER_TEMP/store-tests"
 
   guest-kept:
     runs-on: ubuntu-24.04

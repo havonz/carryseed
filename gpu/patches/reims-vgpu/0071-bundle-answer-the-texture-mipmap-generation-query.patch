@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lancy <i@lancy.me>
+Date: Tue, 22 Dec 2026 17:09:01 +0000
+Subject: [PATCH] bundle: answer the texture mipmap generation query
+
+Signed-off-by: Lancy <i@lancy.me>
+Upstream-Status: Pending
+Signed-off-by: Everett <everettjf@live.com>
+---
+ guest/bundle/src/RgfxTexture.mm         | 7 +++++++
+ guest/bundle/tests/protocol_members.txt | 3 +--
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
+index beb51571672a5b3fb8d426f2385182d2711afe28..699cbbbeb27105a5a99f660c9c81d4673b72981e 100644
+--- a/guest/bundle/src/RgfxTexture.mm
++++ b/guest/bundle/src/RgfxTexture.mm
+@@ -1916,6 +1916,13 @@ - (NSUInteger)depth
+ 	return _desc.depth;
+ }
+ 
++// AppleMetalGLRenderer asks this before drawing. Native Metal on M5 answers NO
++// even for mipmapped RGBA8 render targets. Explicit blit generation is separate.
++- (BOOL)canGenerateMipmapLevels
++{
++	return NO;
++}
++
+ - (NSUInteger)mipmapLevelCount
+ {
+ 	return _desc.mipmap_level_count;
+diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
+index 9bdb86233710c98f4cebff12fe945d09d9eaf49d..dea91843a98af29d5771f023331cb77d91a5d3bf 100644
+--- a/guest/bundle/tests/protocol_members.txt
++++ b/guest/bundle/tests/protocol_members.txt
+@@ -1663,7 +1663,6 @@ newAccelerationStructureWithSize:resourceIndex: unsupported  ray tracing
+ replaceBackingWithRanges:readOnly: metal raises an unrecognized selector, as Metal's base heap does: it sends itself doesNotRecognizeSelector: (unmeasured: _MTLHeap, macOS 27.0.1)
+ unfilteredResourceOptions implemented
+ [RgfxIOSurfaceTexture]
+-canGenerateMipmapLevels absent %spi-neither
+ compressionMetadata absent %spi-neither (asked, tools/oracle/oracle_spi_members.m ask)
+ generateMipmapLevel:slice: absent %spi-neither
+ gpuAddress implemented
+@@ -1913,7 +1912,7 @@ setEnableBarrier: absent %spi-neither (asked, tools/oracle/oracle_spi_members.m
+ supportsRollback metal NO, as Metal's base shared event answers (unmeasured: _MTLSharedEvent, macOS 27.0.1; %spi-answers)
+ [RgfxTexture]
+ allocationID implemented
+-canGenerateMipmapLevels absent %spi-neither
++canGenerateMipmapLevels metal NO even for mipmapped RGBA8 render targets (measured on Apple M5). Explicit blit generation is separate.
+ colorSpaceConversionMatrix metal 0, as Metal's base resource answers (unmeasured: _MTLResource, macOS 27.0.1) and both x86 Macs' textures answer (%spi-answers): the device converts no colour space
+ compressionFeedback metal 0, as Metal's IOAccel texture answers (unmeasured: MTLIOAccelTexture, macOS 27.0.1) and both x86 Macs' textures answer (%spi-answers): the device compresses no texture
+ compressionFootprint metal 0, as Metal's base resource answers (unmeasured: _MTLResource, macOS 27.0.1) and both x86 Macs' textures answer (%spi-answers): the device compresses no texture

@@ -17,6 +17,7 @@ struct ThreadHost;
 }
 
 namespace idroid::trap {
+uint32_t received_persona(uint32_t sent);
 
 struct Ctx {
   ucontext_t* uc;

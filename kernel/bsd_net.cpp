@@ -1560,7 +1560,41 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
 struct NecpClient {
   uint8_t id[16];
   bool read;
+  bool local;
+  bool listener;
 };
+
+// Darwin NECP_CLIENT_PARAMETER_* (bsd/net/necp.h), also used by iDroid
+// #5415. Remember the route requirements rather than keeping guest pointers.
+// The address TLVs have a prefix byte before the Darwin sockaddr.
+void read_route_params(NecpClient& client, std::span<const uint8_t> bytes) {
+  while (bytes.size() >= 5) {
+    const auto type = bytes.front();
+    uint32_t size;
+    memcpy(&size, bytes.data() + 1, sizeof size);
+    bytes = bytes.subspan(5);
+    if (size > bytes.size()) return;
+    auto value = bytes.first(size);
+    bytes = bytes.subspan(size);
+    if (type == 250 && size == 4) {
+      client.listener |= (value.front() & 8) != 0;
+    } else if (type == 9 && size >= 4 && !memcmp(value.data(), "lo0", 4)) {
+      client.local = true;
+    } else if ((type == 12 || type == 13) && size >= 3) {
+      auto addr = value.subspan(1);
+      if (addr[0] > addr.size()) continue;
+      if (addr[1] == 2 && addr[0] >= 16) {
+        client.local |= addr[4] == 127;
+      } else if (addr[1] == 30 && addr[0] >= 28) {
+        in6_addr ip{};
+        memcpy(&ip, addr.data() + 8, sizeof ip);
+        client.local |= IN6_IS_ADDR_LOOPBACK(&ip) ||
+                        (IN6_IS_ADDR_V4MAPPED(&ip) && ip.s6_addr[12] == 127);
+      }
+    }
+  }
+}
+
 struct NecpFlow {
   uint8_t id[16], client[16];
 };
@@ -1707,7 +1741,7 @@ static_assert(sizeof(NetAgent) == 216);
 // policy result, then, with a route, the interface it routes through, the effective MTU, the
 // interface's network agent and that interface again, as its generation and index. TLVs have
 // a one-byte type and a 32-bit length.
-size_t necp_result(const uint8_t* id, bool up, uint8_t* out) {
+size_t necp_result(const NecpClient& client, bool up, uint8_t* out) {
   size_t n = 0;
   auto put = [&](uint8_t type, const void* value, uint32_t length) {
     out[n] = type;
@@ -1716,10 +1750,19 @@ size_t necp_result(const uint8_t* id, bool up, uint8_t* out) {
     n += 5 + length;
   };
   auto put32 = [&](uint8_t type, uint32_t value) { put(type, &value, 4); };
-  put32(7, up ? 0x24u : 0u);  // FLAGS: HAS_IPV4 | SATISFIED
-  put(1, id, 16);             // CLIENT_ID
+  // Only a routed, external path gets en0 and its DNS agent. Loopback
+  // remains satisfied even when the VM has lost its default route.
+  uint32_t flags = up ? 0x100024u : 0u;  // global Internet, IPv4, satisfied
+  if (client.local) flags = 0x23u;
+  else if (client.listener && !up) flags = 0x20u;
+  put32(7, flags);
+  put(1, client.id, 16);             // CLIENT_ID
   put32(2, 1);                // POLICY_RESULT: pass
-  if (up) {
+  if (client.local) {
+    const uint32_t lo[2] = {1, 1};  // generation, lo0 index
+    put32(5, lo[1]);
+    put(8, lo, sizeof lo);
+  } else if (up) {
     put32(5, kInterfaceIndex);  // INTERFACE_INDEX
     put32(10, 1500);            // EFFECTIVE_MTU
     uint8_t agent[20] = {1};    // NETAGENT: generation, uuid
@@ -1801,6 +1844,7 @@ Sys necp_action(const uint64_t* a) {
     case 1: {  // ADD
       if (clients.size() == std::size(state.client)) return Sys::fail(d::ENOMEM_);
       NecpClient c{};
+      read_route_params(c, {buf, size});
       if (!fill_random(c.id, 16)) return Sys::fail(d::EIO_);
       c.id[9] &= ~1;
       memcpy(id, c.id, 16);
@@ -1831,7 +1875,7 @@ Sys necp_action(const uint64_t* a) {
       if (!c) return Sys::fail(d::ENOENT_);
       if (action != 4 && c->read) return Sys::ok();  // nothing new
       uint8_t out[kNecpResultMax];
-      size_t n = necp_result(c->id, state.up, out);
+      size_t n = necp_result(*c, state.up, out);
       if (size < n) {
         if (action == 26) c->read = true;
         state.sync(fd);

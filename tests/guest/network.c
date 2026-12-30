@@ -87,8 +87,12 @@ static int interfaces(void) {
   memcpy(data, "en0", 3);
   // The VM reports Wi-Fi when the virtual radio is enabled, Ethernet otherwise.
   bad |= ioctl(fd, 0xc020699ful, data) || data[16] != 6 || data[20] != 2;
-  unsigned medium = data[24] == 3 ? 0x80 : 0x20;
-  bad |= ioctl(fd, 0xc02c6938ul, data) || data[16] != medium;
+  const int32_t medium = data[24] == 3 ? 0x80 : 0x20;
+  int32_t media[5] = {};
+  bad |= ioctl(fd, 0xc02c6938ul, data) != 0;
+  memcpy(media, data + 16, sizeof media);
+  bad |= media[0] != medium || media[1] != 0 ||
+         media[2] != (ip ? 3 : 1) || media[3] != (ip ? media[0] : 0) || media[4] != 1;
   if (mask) bad |= ioctl(fd, 0xc0206925ul, data) || memcmp(data + 20, &mask, 4);
   bad |= ioctl(fd, 0xc0206922ul, data) != -1 || errno != EADDRNOTAVAIL;
   bad |= ioctl(fd, 0xc0206950ul, data) || ioctl(fd, 0xc080696eul, data);
@@ -184,11 +188,47 @@ static int listener(void);
 static int through_dup(int edge);
 static int http(int port);
 
+// Darwin EVFILT_SOCK flags from event_private.h. A peer that has
+// finished sending can still receive, including through an accepted fd.
+static int peer_fin(void) {
+  enum { sock_filter = -13, read_closed = 2, connected = 0x800, disconnected = 0x1000 };
+  int listener = socket(AF_INET, SOCK_STREAM, 0), client = socket(AF_INET, SOCK_STREAM, 0);
+  int queue = kqueue(), peer = -1, bad = 1;
+  struct sockaddr_in addr = {.sin_len = sizeof addr, .sin_family = AF_INET,
+                             .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t size = sizeof addr;
+  struct timespec limit = {2, 0};
+  struct kevent64_s event;
+  char buf[4];
+  if (listener < 0 || client < 0 || queue < 0 || bind(listener, (struct sockaddr*)&addr, size) ||
+      getsockname(listener, (struct sockaddr*)&addr, &size) || listen(listener, 1) ||
+      connect(client, (struct sockaddr*)&addr, size)) goto done;
+  peer = accept(listener, NULL, NULL);
+  if (peer < 0) goto done;
+  struct kevent64_s watch = {.ident = peer, .filter = sock_filter, .flags = EV_ADD | EV_CLEAR,
+                             .fflags = connected | disconnected | read_closed};
+  if (kevent64(queue, &watch, 1, &event, 1, 0, &limit) != 1 || event.fflags != connected) goto done;
+  if (write(client, "data", 4) != 4 || shutdown(client, SHUT_WR) ||
+      kevent64(queue, NULL, 0, &event, 1, 0, &limit) != 1 ||
+      event.fflags != (connected | read_closed) || event.data != 1 ||
+      read(peer, buf, 4) != 4 || memcmp(buf, "data", 4) || read(peer, buf, 1) ||
+      write(peer, "!", 1) != 1 || read(client, buf, 1) != 1 || buf[0] != '!') goto done;
+  bad = 0;
+done:
+  if (queue >= 0) close(queue);
+  if (peer >= 0) close(peer);
+  if (listener >= 0) close(listener);
+  if (client >= 0) close(client);
+  printf("TCP half-close: %s\n", bad ? "failed" : "ok");
+  return bad;
+}
+
 int main(int argc, char** argv) {
   struct sockaddr_in v4 = {.sin_len = sizeof v4, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
   struct sockaddr_in6 v6 = {.sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
   int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6) | sockopts_and_close_reuse() |
-            listener() | paired_listeners() | through_dup(0) | through_dup(1) | interfaces() | routing_socket() | refused();
+            listener() | paired_listeners() | through_dup(0) | through_dup(1) | interfaces() | routing_socket() |
+            refused() | peer_fin();
   if (argc == 2) bad |= http(atoi(argv[1]));
   puts(bad ? "FAILED" : "done");
   return bad;

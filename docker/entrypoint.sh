@@ -248,7 +248,11 @@ if "$WATCH"; then GPU_ARGS+=(--gpu-not backboardd); fi
 if "$TV"; then rm -f "$ROOT_DIR/private/var/mobile/Library/Caches/com.apple.PreBoard/BootCount"; fi
 
 # Refresh launchd overrides and re-prune outdated roots even without guest helpers.
-fwprep job -root "$ROOT_DIR" >/dev/null || echo "fwprep job failed; booting with the jobs as they are" >&2
+AUTH_JOB_ARGS=()
+case ",${IDROID_PACKAGES:-}," in
+  *,sileo,*|*,roothide,*) AUTH_JOB_ARGS=(-auth) ;;
+esac
+fwprep job -root "$ROOT_DIR" "${AUTH_JOB_ARGS[@]}" >/dev/null || echo "fwprep job failed; booting with the jobs as they are" >&2
 
 # The guest's time zone: the one the Mac app last reported (POST /api/timezone, saved in
 # /data/timezone), else IDROID_TIMEZONE. A fresh Data volume has UTC.

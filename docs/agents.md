@@ -93,7 +93,7 @@ earlier) and without it (2026-07-28).
 | `swipe`, `drag` | Move a finger across the screen; a drag picks something up first |
 | `type` | Types into the field with the cursor: any text, in any language |
 | `key` | Home, lock, volume, and keys such as Return and Delete |
-| `open`, `apps` | Open an app by its bundle identifier; list the apps |
+| `open`, `apps` | Open an app by its bundle identifier; list the apps including version and build for installed apps when available |
 | `rotate` | Turn the device to portrait or landscape |
 | `crown` | Turn the Digital Crown of an Apple Watch or an Apple Vision Pro by notches |
 | `tilt`, `shake` | Hold the device at another pitch and roll, or shake it, for what reads the motion sensors |

@@ -321,7 +321,7 @@ struct Client {
   std::vector<Queue> queues;
   uint64_t creating_queue = 0;
   uint64_t wakes = 0;
-  std::condition_variable wakes_changed;  // guarded by Host::lock_: wakes, closed, or calls == 0
+  std::condition_variable wakes_changed;  // guarded by Host::lock_: completion notifications
   // A second's command buffers, for the log: how many completed, and the GPU's time for them.
   uint64_t gpu_buffers = 0, gpu_ns = 0, gpu_longest_ns = 0, gpu_first_ns = 0;
   // The delivery of completions, as the record's own times say: from the GPU ending a command
@@ -1276,27 +1276,20 @@ class Host {
     return it->second.get();
   }
 
-  // A connection of the client's ended: the client's close, at the first that does, and its
-  // end at the last.
+  // Each serve() owns one reference for its whole request loop. A dropped
+  // channel must not invalidate the other channels of a live Metal device.
+  // In-flight calls check their own peer, including WaitCompletions. Once
+  // the last loop exits, no call from this client can still be in flight.
   void detach(Client* c) {
-    bool closer = false;
     {
-      std::unique_lock<std::mutex> hold(lock_);
-      if (!c->closed) {
-        c->closed = true;
-        closer = true;
-        c->wakes_changed.notify_all();
-        replies_changed_.notify_all();
-        // Its calls in flight leave first: each sees the close at its next look.
-        c->wakes_changed.wait(hold, [&] { return c->calls == 0; });
-      }
+      std::lock_guard<std::mutex> hold(lock_);
+      if (--c->connections != 0) return;
+      c->closed = true;  // prevent attach while close_context drops the lock
     }
-    if (closer) close_context(*c);
+    close_context(*c);
     std::lock_guard<std::mutex> hold(lock_);
-    if (--c->connections == 0) {
-      VERBOSE("client %llu gone (%s)", (unsigned long long)c->id, c->name.c_str());
-      clients_.erase(c->id);
-    }
+    VERBOSE("client %llu gone (%s)", (unsigned long long)c->id, c->name.c_str());
+    clients_.erase(c->id);
   }
 
   // The context's close, as the kext's at a process's end: its queues no longer watched and
@@ -1421,7 +1414,7 @@ class Host {
             ? std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()
             : 0;
     std::lock_guard<std::mutex> hold(lock_);
-    if (--c.calls == 0 && c.closed) c.wakes_changed.notify_all();
+    --c.calls;
     if (g_verbose) note_call(c, rq.op, rq.selector, took);
     return r;
   }

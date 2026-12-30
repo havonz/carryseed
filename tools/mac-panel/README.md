@@ -131,7 +131,16 @@ Drop one unencrypted `.ipa` onto the highlighted “Drop to install” area, cho
 open the file with Carryseed (Finder's Open With, or `open -a build/mac-panel/Carryseed.app X.ipa`).
 The panel uploads it to the web panel. The overlay shows installation
 progress and the result, also logged to stderr. If the wait times out after 60 seconds, the app
-may still install when the guest starts. Encrypted App Store downloads are unsupported.
+may still install when the guest starts. Encrypted downloads cannot be installed through this file path.
+
+On iPhone and iPad, **Device > Get App from App Store…** opens a separate Mac window for public
+search, free-app acquisition, download and installation through an optional Homebrew-installed
+IPATOOL-RS. Its CLI must support the `integration-info` protocol and progress events; the IPATOOL-RS
+desktop app handles first-time Mac authorization preparation. Carryseed never receives an account
+password or authorization export. The window installs only a prepared IPA with a complete
+plaintext-verification report.
+`CARRYSEED_IPATOOL=/absolute/path/to/ipatool-rs` selects a development CLI build for local
+integration tests; ordinary users use the Homebrew installation.
 
 To try it with the iOS SDK installed, run `scripts/build-hello.sh` from the repository root,
 drop `build/hello/CarryseedHello.ipa` onto the panel, then open **Carryseed Hello** and tap the button.

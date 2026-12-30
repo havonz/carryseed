@@ -317,9 +317,22 @@ int g_opens = 0;  // the 'RGFX' connections this process holds
 // web view black (ScriptWidget's editor).
 constexpr time_t kVsockConnectSeconds = 15;
 
+// The host link is not a guest socket. Move it before connect (which
+// may block), just like the region files. Otherwise a stale guest fd
+// can write into the GPU stream, or receive SIGPIPE when its peer exits.
+int link_socket(int domain, int type) {
+  const int fd = socket(domain, type | SOCK_CLOEXEC, 0);
+  if (fd < 0 || fd >= fileport::kPrivate) return fd;
+  const int high = fcntl(fd, F_DUPFD_CLOEXEC, fileport::kPrivate);
+  const int saved = errno;
+  ::close(fd);
+  errno = saved;
+  return high;
+}
+
 int dial_once() {
   if (g_vsock.svm_family == AF_VSOCK) {
-    int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int fd = link_socket(AF_VSOCK, SOCK_STREAM);
     if (fd < 0) return -1;
     timeval wait{kVsockConnectSeconds, 0};
     setsockopt(fd, AF_VSOCK, SO_VM_SOCKETS_CONNECT_TIMEOUT, &wait, sizeof wait);
@@ -332,7 +345,7 @@ int dial_once() {
     return fd;
   }
   if (tcp()) {
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int fd = link_socket(AF_INET, SOCK_STREAM);
     int one = 1;
     if (fd < 0) return -1;
     if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one) ||
@@ -342,7 +355,7 @@ int dial_once() {
     }
     return fd;
   }
-  int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+  int fd = link_socket(AF_UNIX, SOCK_SEQPACKET);
   if (fd < 0) return -1;
   sockaddr_un addr{};
   addr.sun_family = AF_UNIX;
@@ -479,8 +492,7 @@ void give_connection(int fd, uint32_t generation, bool good) {
   std::lock_guard<std::mutex> hold(g_lock);
   auto it = std::find(g_busy.begin(), g_busy.end(), fd);
   if (it != g_busy.end()) g_busy.erase(it);
-  // One of a client that has ended since, or that failed, is not used again. A failed one
-  // ends the client at the host, as any of its connections' ends does.
+  // Retire just this channel on failure. Other connections keep the host client alive.
   if (good && generation == g_generation) g_idle.push_back(fd);
   else ::close(fd);
 }

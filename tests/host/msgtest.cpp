@@ -26,6 +26,10 @@
 #include "../../kernel/vm.h"
 
 namespace idroid {
+namespace trap {
+// Model an ordinary receiver in the mobile persona.
+uint32_t received_persona(uint32_t) { return 1000; }
+}
 uint32_t g_log_mask = 0;
 void logf(const char* fmt, ...) {
   va_list ap;
@@ -44,6 +48,7 @@ void logf(const char* fmt, ...) {
 }
 
 // What kernel/ipc.cpp uses from the rest of ikernel; this test links it with shm.cpp only.
+bool exec_stop_requested() { return false; }
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg, bool) {
   return pthread_create(t, attr, fn, arg);
 }
@@ -223,6 +228,35 @@ int main() {
   shm::init();
   ipc::init(static_cast<int32_t>(getpid()));
   uint32_t port = ipc::port_allocate(1);  // MACH_PORT_RIGHT_RECEIVE
+
+  // Copy the sender's voucher. A different persona at the receiver must not
+  // change the original or leak either send right on repeated deliveries.
+  {
+    const uint32_t original = ipc::kobject_port(mig::Kobj::kVoucher, 1001);
+    uint32_t hdr[64] = {};
+    trap::Ctx ctx{};
+    ipc::MsgArgs a{};
+    a.options = 1;
+    a.remote = port;
+    a.bits = 20 | (19 << 16);  // MAKE_SEND destination, COPY_SEND voucher
+    a.send_size = 24;
+    a.voucher = original;
+    a.buf = reinterpret_cast<uint64_t>(hdr);
+    bool ok = true;
+    for (int i = 0; i < 70000 && ok; ++i) {
+      uint32_t size = 0;
+      uint64_t data = 0;
+      ok = ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS &&
+           ipc::receive_into(port, 2 | 0x800, a.buf, sizeof hdr, &size) == ipc::MACH_MSG_SUCCESS &&
+           hdr[4] && hdr[4] != original && ((hdr[0] >> 16) & 31) == 17 &&
+           ipc::kobject_of(hdr[4], &data) == mig::Kobj::kVoucher && data == 1000 &&
+           ipc::port_deallocate(hdr[4]) == 0 &&
+           ipc::kobject_of(original, &data) == mig::Kobj::kVoucher && data == 1001;
+    }
+    check(ok, "voucher: redeem for receiver without changing sender");
+    check(ipc::port_deallocate(original) == 0 &&
+              ipc::kobject_of(original, nullptr) == mig::Kobj::kNone, "voucher: drop last reference");
+  }
 
   Received virt = roundtrip(port, 1, 64);  // MACH_MSG_VIRTUAL_COPY
   check(virt.deallocate == 1, "virtual copy: receiver deallocates");

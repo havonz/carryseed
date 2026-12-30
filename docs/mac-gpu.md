@@ -52,6 +52,27 @@ or a different compiler layout may still fail. On macOS 26.7.4 the Bluetooth and
 Battery icons in Settings sometimes show only their background. Other device families
 have not been validated with this build. See [the build instructions](vm.md#multiple-ios-versions).
 
+## Diagnosing a black OpenGL ES view
+
+The iOS OpenGL ES renderer can create a context and present an empty frame when a
+draw's pipeline failed to compile. Check the app's log for `GLDDevice failed to build
+pipeline state` with `RgfxGLFunction`. Check the picture too. A successful launch,
+an active process and a changing frame counter can all accompany a black game.
+
+On the Mac, the Metal backend decodes unversioned GL libraries with
+`metal2vulkan-air` and emits Metal source in `crates/reims-vgpu-metal/src/gpu/gl.rs`.
+It accepts a limited set of vertex and fragment operations. Forward branches skip
+blocks within a pass. Each back edge starts another pass, with a limit of 128
+passes per invocation. Exhausting that budget returns zeroed outputs. Dynamic
+uniform reads outside the declared whole-vector range return zero. Unsupported
+stages still fail compilation. Keep regression tests synthetic and use the patch
+workflow in [the GPU guide](../gpu/README.md).
+
+For an end-to-end check, compare a new installation with a cold launch after a
+device restart. Sample again after the splash screen and record what appears
+(a menu, a consent prompt or a level). Record resource download failures separately.
+In a game that allows it, enter a level to check a second set of pipelines.
+
 ## What exists
 
 On Android, iOS's Metal loads reims-vgpu's guest driver (`reims-graphics.bundle`); ikernel carries
