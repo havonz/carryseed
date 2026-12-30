@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/select.h>
 #include <unistd.h>
 
 #include "abi.h"
@@ -24,7 +25,15 @@ static int stage;
 static void on_usr1(int sig) {
   (void)sig;
   caught_on = pthread_self();
-  caught = 1;
+  ++caught;
+}
+
+static void wait_for_signal_post(void) {
+  pthread_mutex_lock(&mu);
+  stage = 1;
+  pthread_cond_broadcast(&cv);
+  while (stage != 2) pthread_cond_wait(&cv, &mu);
+  pthread_mutex_unlock(&mu);
 }
 
 static void* worker(void* arg) {
@@ -35,12 +44,33 @@ static void* worker(void* arg) {
   sigset_t now;
   pthread_sigmask(SIG_BLOCK, NULL, &now);
   REC("mask it reports after", "%s", sigismember(&now, SIGUSR1) ? "SIGUSR1 blocked" : "SIGUSR1 not blocked");
-  pthread_mutex_lock(&mu);
-  stage = 1;
-  pthread_cond_broadcast(&cv);
-  while (stage != 2) pthread_cond_wait(&cv, &mu);
-  pthread_mutex_unlock(&mu);
+  wait_for_signal_post();
   return NULL;
+}
+
+// pthread_exit disables delivery before calling thread-specific destructors.
+// Keep one in that interval until a signal has been sent to the process.
+// The main thread unblocks only after the worker is gone.
+static pthread_key_t exit_key;
+static int worker_pending, wait_result, wait_error;
+
+static void on_thread_exit(void* arg) {
+  (void)arg;
+  wait_for_signal_post();
+
+  sigset_t set;
+  sigpending(&set);
+  worker_pending = sigismember(&set, SIGUSR1);
+  // A temporary empty mask must not make an exiting thread eligible.
+  sigemptyset(&set);
+  struct timespec zero = {0};
+  wait_result = pselect(0, NULL, NULL, NULL, &zero, &set);
+  wait_error = wait_result < 0 ? errno : 0;
+}
+
+static void* exiting_worker(void* arg) {
+  if (pthread_setspecific(exit_key, arg)) _exit(2);
+  pthread_exit(NULL);
 }
 
 int main(void) {
@@ -68,6 +98,27 @@ int main(void) {
   pthread_cond_broadcast(&cv);
   pthread_mutex_unlock(&mu);
   pthread_join(w, NULL);
+
+  caught = 0;
+  stage = 0;
+  if (pthread_key_create(&exit_key, on_thread_exit) || pthread_create(&w, NULL, exiting_worker, &stage)) return 1;
+  pthread_mutex_lock(&mu);
+  while (stage != 1) pthread_cond_wait(&cv, &mu);
+  pthread_sigmask(SIG_BLOCK, &usr1, NULL);
+  kill(getpid(), SIGUSR1);
+  stage = 2;
+  pthread_cond_broadcast(&cv);
+  pthread_mutex_unlock(&mu);
+  pthread_join(w, NULL);
+  pthread_key_delete(exit_key);
+  sigset_t pending;
+  sigpending(&pending);
+  REC("during exit, pending on worker", "%d", worker_pending);
+  REC("during exit, pselect", "r=%d errno=%d", wait_result, wait_error);
+  REC("after exit, pending on main", "%d", sigismember(&pending, SIGUSR1));
+  pthread_sigmask(SIG_UNBLOCK, &usr1, NULL);
+  REC("after exit, delivered", "%d on %s", caught,
+      caught ? (pthread_equal(caught_on, main_thread) ? "main" : "worker") : "none");
   ABI_END();
   return 0;
 }

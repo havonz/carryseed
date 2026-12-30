@@ -22,6 +22,11 @@ everything lives in the repository. How this runs on the Mac (the VM, the GPU, t
   to a child can publish the exit directly once Linux commits the group to
   exit. A handler can still finish asynchronously. Existing observers can
   read the final status after reaping from a bounded history indexed by PID.
+- **Thread exit.** During `pthread_exit`, a thread still reports its own
+  signal mask but stops accepting process signals. The fast syscall path,
+  signal-trap returns and temporary masks for `pselect` and `sigsuspend`
+  preserve this restriction through thread-specific destructors. The
+  `threadsignal` ABI test checks delivery before and after the worker exits.
 - **Replacing a process image.** `execve` and `POSIX_SPAWN_SETEXEC` stop new guest
   thread creation and wait for all guest threads except the caller to retire.
   Before this point the loader checks the image header and command table.

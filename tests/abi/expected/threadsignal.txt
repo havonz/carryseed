@@ -2,4 +2,8 @@ disable: r=0 errno=0
 mask it reports after: SIGUSR1 not blocked
 while the main thread blocks it: pending
 once the main thread takes it: the main thread
+during exit, pending on worker: 0
+during exit, pselect: r=0 errno=0
+after exit, pending on main: 1
+after exit, delivered: 1 on main
 end: reached

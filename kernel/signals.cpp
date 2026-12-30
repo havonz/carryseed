@@ -415,8 +415,15 @@ fpsimd_context* find_fpsimd(mcontext_t& m) {
   return nullptr;
 }
 
+// pthread_exit disables delivery before it runs destructors. The mask the
+// guest sees is unchanged, but neither a syscall return nor a temporary
+// wait mask may let the host choose this thread for a process signal.
+uint32_t delivery_mask(const ThreadHost* th, uint32_t requested) {
+  return th && th->no_signals ? ~0u : requested;
+}
+
 void sync_host_sigmask(uint32_t dmask) {
-  if (g_tls_th && g_tls_th->no_signals) dmask = ~0u;  // __disable_threadsignal
+  dmask = delivery_mask(g_tls_th, dmask);
   sigset_t add{}, del{};
   sigemptyset(&add);
   sigemptyset(&del);
@@ -521,7 +528,7 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const 
     if (use_alt) th->on_altstack = 1;
   }
   if (from_host_signal) {
-    apply_darwin_mask_to_sigset(new_dmask, &uc->uc_sigmask);
+    apply_darwin_mask_to_sigset(delivery_mask(th, new_dmask), &uc->uc_sigmask);
   } else {
     sync_host_sigmask(new_dmask);
   }
@@ -548,7 +555,7 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
   }
   if (!th) return;
   const bool from_sigsuspend = th->has_sigsuspend_restore != 0;
-  const uint32_t check_mask = th->no_signals ? ~0u : from_sigsuspend ? th->sigsuspend_temp_mask : th->guest_sigmask;
+  const uint32_t check_mask = delivery_mask(th, from_sigsuspend ? th->sigsuspend_temp_mask : th->guest_sigmask);
   const uint32_t restore_mask = from_sigsuspend ? th->sigsuspend_restore_mask : th->guest_sigmask;
   const bool can_restart = th->can_restart != 0;
   th->can_restart = 0;
@@ -829,7 +836,7 @@ void guest_post_sigpipe() {
 
 void guest_disable_threadsignal(ThreadHost* th) {
   if (!th) return;
-  th->no_signals = 1;
+  __atomic_store_n(&th->no_signals, 1, __ATOMIC_RELEASE);
   sync_host_sigmask(th->guest_sigmask);
 }
 
@@ -2094,9 +2101,9 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       trap::dispatch(uc);
       if (th) {
         call_leave(th, uc);
-        // Linux rt_sigreturn restores uc_sigmask on return from SIGSYS; mirror the
-        // thread's final Darwin mask so sigprocmask/sigreturn/signal delivery persist.
-        apply_darwin_mask_to_sigset(th->guest_sigmask, &uc->uc_sigmask);
+        // rt_sigreturn replaces the live mask even if the syscall changed
+        // it. Restore the same delivery rules as the fast syscall path.
+        apply_darwin_mask_to_sigset(delivery_mask(th, th->guest_sigmask), &uc->uc_sigmask);
       }
       return;
     }
@@ -2319,7 +2326,7 @@ int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_
 }
 
 int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
-  dmask &= ~kUncatchableDarwinMask;
+  dmask = delivery_mask(th, dmask & ~kUncatchableDarwinMask);
   const uint32_t old_dmask = th ? th->guest_sigmask : read_host_sigmask_darwin();
   // Block all deliverable host signals before checking pending bits so a signal arriving
   // right before ::sigsuspend cannot be queued without waking the wait (lost wakeup).
@@ -2425,6 +2432,9 @@ int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr) {
 // sigpending: what waits for the thread's mask, the guest's queue and what the host holds
 // back for it (a blocked signal stays pending in the host thread, as its mask is the guest's).
 uint32_t guest_sigpending(ThreadHost* th) {
+  // Linux includes process-wide pending signals in every blocked thread's
+  // view. After disable, this thread can only report its own queued signals.
+  if (th && th->no_signals) return __atomic_load_n(&th->pending_sigs, __ATOMIC_ACQUIRE);
   sigset_t host{};
   sigemptyset(&host);
   ::sigpending(&host);
@@ -2442,7 +2452,7 @@ uint32_t guest_sigpending(ThreadHost* th) {
 // during it) ends the wait with EINTR and runs under dmask, after which the thread's own mask
 // is back (as XNU's pselect). Returns poll's count, or -1 with *err set.
 int guest_pselect_wait(ThreadHost* th, uint32_t dmask, struct pollfd* fds, nfds_t nfds, int timeout_ms, int* err) {
-  dmask &= ~kUncatchableDarwinMask;
+  dmask = delivery_mask(th, dmask & ~kUncatchableDarwinMask);
   const uint32_t old_dmask = th ? th->guest_sigmask : read_host_sigmask_darwin();
   sigset_t all_deliv{}, saved_lmask{}, lmask{};
   sigemptyset(&all_deliv);
@@ -2597,7 +2607,7 @@ bool guest_signal_is_counted(int dsig) {
 }
 
 bool guest_signal_has_pending(ThreadHost* th) {
-  uint32_t mask = th ? th->guest_sigmask : 0;
+  uint32_t mask = delivery_mask(th, th ? th->guest_sigmask : 0);
   uint32_t th_pend = th ? __atomic_load_n(&th->pending_sigs, __ATOMIC_ACQUIRE) : 0;
   uint32_t gl_pend = __atomic_load_n(&g_pending_guest_sigs, __ATOMIC_ACQUIRE);
   return ((th_pend | gl_pend) & ~mask) != 0;
