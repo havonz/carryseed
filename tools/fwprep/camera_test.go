@@ -231,7 +231,7 @@ func TestCameraPadProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	dt := &dtNode{props: []dtProp{{name: "model", value: []byte("iPad14,1")}}}
-	if err := writeIdentity(dir, dt); err != nil {
+	if err := writeIdentity(dir, dt, systemVersion{}); err != nil {
 		t.Fatal(err)
 	}
 	if path := cameraProfileFor(root); path != padCameraProfile {

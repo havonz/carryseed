@@ -19,6 +19,7 @@ struct Identity {
   // kern.bootargs: what iBoot passes the kernel. An iPhone Duo's SpringBoard takes its hinge
   // into account only with display-support=3 there (SBFBootArgs displaySupportEquals3).
   char boot_args[64] = "";
+  char os_release[32] = "27.2.0";  // kern.osrelease
   char kern_version[192] =
       "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110";
   uint32_t panel_width = 1170, panel_height = 2532, panel_ppi = 460;

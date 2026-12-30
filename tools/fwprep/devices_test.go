@@ -200,7 +200,7 @@ func TestGenerationOfATree(t *testing.T) {
 		}
 
 		dir := t.TempDir()
-		if err := writeIdentity(dir, tree(m.Identifier)); err != nil {
+		if err := writeIdentity(dir, tree(m.Identifier), systemVersion{}); err != nil {
 			t.Fatal(err)
 		}
 		identity, err := os.ReadFile(filepath.Join(dir, identityFile))
@@ -327,17 +327,27 @@ func TestPhoneUsesInstalledOS(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree := &dtNode{props: []dtProp{{name: "model", value: []byte(phoneModel)}}}
-	if err := writeIdentity(dir, tree); err != nil {
+	if err := writeRegistry(dir, tree, nil); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, identityFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{"os_version=26.6.2", "os_build=23G90"} {
+	for _, v := range []string{"os_version=26.6.2", "os_build=23G90", "os_release=25.6.0"} {
 		if !slices.Contains(strings.Split(string(b), "\n"), v) {
 			t.Errorf("expected %s in phone identity", v)
 		}
+	}
+
+	registry, err := readRegistry(filepath.Join(dir, registryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	props, _ := registry.(vDict).get("props")
+	build, _ := props.(vDict).get("IOKitBuildVersion")
+	if build != vStr("Darwin Kernel Version 25.6.0") || !bytes.Contains(b, []byte("kern_version=Darwin Kernel Version 25.6.0:")) {
+		t.Errorf("kernel version disagrees with 23G90: IOKit %v, identity %s", build, b)
 	}
 
 	status := filepath.Join(root, "status")

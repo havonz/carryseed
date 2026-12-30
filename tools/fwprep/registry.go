@@ -1173,7 +1173,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "8\n"
+const registryVersion = "9\n"
 
 // The same for the x1 generation's trees (the iPhone Duo's, which was the first: its roots
 // carry this stamp, and the phones of its year).
@@ -1263,7 +1263,7 @@ func refreshRegistry(root, tree string) (bool, error) {
 		return false, fmt.Errorf("registry.bin is missing or invalid (%w) and no device tree is available", regErr)
 	}
 	switch string(stamp) {
-	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n":
+	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n":
 		return true, migrateRegistry(dir)
 	default:
 		return false, fmt.Errorf("cannot migrate registry version %q without its device tree", stamp)
@@ -1290,7 +1290,8 @@ func writeRegistry(dir string, dt *dtNode, keepTree []byte) error {
 			return err
 		}
 	}
-	if err := writeIdentity(dir, dt); err != nil {
+	sv := installedOS(filepath.Join(dir, "../../../.."))
+	if err := writeIdentity(dir, dt, sv); err != nil {
 		return err
 	}
 	var reg *regNode
@@ -1298,6 +1299,10 @@ func writeRegistry(dir string, dt *dtNode, keepTree []byte) error {
 		reg = buildMacRegistry(dt)
 	} else {
 		reg = buildRegistry(dt, false)
+		model, _ := dt.prop("model")
+		if k, ok := phoneKernels[sv.ProductBuildVersion]; ok && strings.HasPrefix(cstr(model), "iPhone") {
+			reg.props.set("IOKitBuildVersion", vStr("Darwin Kernel Version "+k.release))
+		}
 	}
 	return writeRegistryAndStamp(dir, nodeValue(reg), unitStamp(stampFor(dt)))
 }

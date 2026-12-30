@@ -49,8 +49,11 @@ supplies the older loader ABI on iOS 16 and 17 and the IOKit property key lookup
 that MobileGestalt uses to read chip identifiers on iOS 26. Bridged devices use
 the locally compiled kernel to honor each socket's bind address on all versions.
 
-To use this checkout's `ikernel` on **all** devices, including the multithreaded
-`execve` fix on iOS 27, build the local variant in its own output directory.
+To use this checkout's `ikernel` on **all** devices, build the local variant
+in its own output directory. Use this build to test both network modes with
+the same implementation of process exit events, file actions during exec and
+IPv4/IPv6 TCP listeners. It reads the Darwin release for the selected phone
+firmware (25.6.0 for 23G90, 27.2.0 for 24B156).
 
 ```sh
 CARRYSEED_IKERNEL=local CARRYSEED_RUNTIME="$PWD/work/runtime/Carryseed.app" tools/mac-panel/build.sh

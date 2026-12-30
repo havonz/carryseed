@@ -65,9 +65,19 @@ func installedOS(root string) (sv systemVersion) {
 	return systemVersion{}
 }
 
+// Release identifiers reported by the T8110 kernel for each supported older
+// phone build. Product versions alone cannot determine XNU's release or revision.
+var phoneKernels = map[string]struct{ release, built, xnu string }{
+	"23G90":  {"25.6.0", "Thu Jul 30 12:45:21 PDT 2026", "12377.162.14~4"},
+	"22G100": {"24.6.0", "Tue Jul 15 21:54:59 PDT 2025", "11417.140.69~16"},
+	"21H16":  {"23.6.0", "Thu Aug  1 00:13:42 PDT 2024", "10063.142.1.700.5~1"},
+	"20G81":  {"22.6.0", "Wed Jun 28 20:52:14 PDT 2023", "8796.142.1~1"},
+	"19G82":  {"21.6.0", "Wed Aug 10 15:38:26 PDT 2022", "8020.142.2~1"},
+}
+
 // writeIdentity writes or removes the identity beside the registry in dir, which is
 // System/Library/Caches/idroid of a root (or of a directory with nothing else in it).
-func writeIdentity(dir string, dt *dtNode) error {
+func writeIdentity(dir string, dt *dtNode, sv systemVersion) error {
 	path := filepath.Join(dir, identityFile)
 	m, _ := dt.prop("model")
 	model := cstr(m)
@@ -77,7 +87,6 @@ func writeIdentity(dir string, dt *dtNode) error {
 	}
 	// The kernel defaults describe the original phone build only. Keep the
 	// installed version for other builds even when the hardware is the same.
-	sv := installedOS(filepath.Join(dir, "../../../.."))
 	if model == "" || (model == phoneModel && (sv.ProductBuildVersion == "" || sv.ProductBuildVersion == "24B156")) {
 		if uuid != "" {
 			return writeFileAtomic(path, []byte(uuid+"\n"))
@@ -106,6 +115,10 @@ func writeIdentity(dir string, dt *dtNode) error {
 	}
 	if sv.ProductVersion != "" && sv.ProductBuildVersion != "" {
 		lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
+	}
+	if k, ok := phoneKernels[sv.ProductBuildVersion]; ok && strings.HasPrefix(model, "iPhone") {
+		lines = append(lines, "os_release="+k.release,
+			fmt.Sprintf("kern_version=Darwin Kernel Version %s: %s; root:xnu-%s/RELEASE_ARM64_T8110", k.release, k.built, k.xnu))
 	}
 	if p, ok := panelFor(model); ok {
 		lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),
