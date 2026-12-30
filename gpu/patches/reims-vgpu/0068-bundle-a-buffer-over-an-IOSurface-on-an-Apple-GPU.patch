@@ -109,7 +109,7 @@ index ca6165cb75753ab3c32b8e6060da18dc8f17ad5b..66a4991d3f72a5efcf90062ea5532471
  
  // A buffer of the descriptor's length and options, its bytes copied from `contents` where it
 diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
-index a146a1bf09a8c0d94623d6bbd99f6028b777137b..9bdb86233710c98f4cebff12fe945d09d9eaf49d 100644
+index 5aef6ee4c45522f1616c79cbb0b4650daf3f74d1..d74bc4c80cdd71940bf3dd1cae3cbd30f1909042 100644
 --- a/guest/bundle/tests/protocol_members.txt
 +++ b/guest/bundle/tests/protocol_members.txt
 @@ -615,7 +615,7 @@ newBufferWithBytes:length:options:gpuAddress: absent %absent-as-metal

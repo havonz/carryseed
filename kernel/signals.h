@@ -71,6 +71,7 @@ struct ThreadHost {
   int32_t exec_stop;  // a peer is replacing this process's image
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
+static_assert(__builtin_offsetof(ThreadHost, tsd) == 16);  // fwprep TLS islands
 static_assert(__builtin_offsetof(ThreadHost, host_tid) == 40);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
 static_assert(__builtin_offsetof(ThreadHost, tmp_x15) == 64);

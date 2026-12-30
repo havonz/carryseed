@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -249,25 +250,83 @@ func islandCSSC(dir string, hasCSSC bool) error {
 	if hasCSSC {
 		return nil
 	}
+	return cacheIslands(dir, false)
+}
+
+func islandTLS(dir string) error { return cacheIslands(dir, true) }
+
+type islandEdit struct {
+	Off  uint64
+	Word uint32
+}
+
+func resumeTLS(dir, journal string) error {
+	raw, err := os.ReadFile(journal)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var edits map[string][]islandEdit
+	if err := json.Unmarshal(raw, &edits); err != nil {
+		return err
+	}
+	for name, changes := range edits {
+		if filepath.Base(name) != name {
+			return fmt.Errorf("invalid TLS journal path")
+		}
+		if err := mapFile(filepath.Join(dir, name), func(b []byte) error {
+			for _, c := range changes {
+				if len(b) < 4 || c.Off > uint64(len(b)-4) {
+					return fmt.Errorf("TLS journal offset outside cache")
+				}
+				w := le.Uint32(b[c.Off:])
+				if w != c.Word && w&mrsTpidrroMask != movFromX18 {
+					return fmt.Errorf("TLS journal instruction changed")
+				}
+			}
+			for _, c := range changes {
+				le.PutUint32(b[c.Off:], c.Word)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return os.Remove(journal)
+}
+
+func cacheIslands(dir string, tls bool) error {
 	main, err := cacheMain(dir)
 	if err != nil {
 		return err
 	}
-	if !strings.HasSuffix(main, "_x1") {
+	if !tls && !strings.HasSuffix(main, "_x1") {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(dir, islandFile)); !os.IsNotExist(err) {
+	name, label := islandFile, "CSSC"
+	if tls {
+		name, label = filepath.Base(main)+tlsIslandSuffix, "TLS"
+	}
+	if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+		if err == nil && tls {
+			return resumeTLS(dir, filepath.Join(dir, name+".pending"))
+		}
 		return err
 	}
-	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e_x1*"))
+	all, err := filepath.Glob(main + "*")
 	if err != nil {
 		return err
 	}
 	var files []string
 	var maps []mapping
 	var base, regionEnd, dynLo, dynHi uint64
+	var mainUUID [16]byte
 	for _, p := range all {
-		if !cacheFileName.MatchString(filepath.Base(p)) {
+		source := sourceCacheFile(filepath.Base(p))
+		if !source && filepath.Base(p) != islandFile &&
+			filepath.Base(p) != filepath.Base(main)+tlsIslandSuffix {
 			continue
 		}
 		// Mapped, not read: only the header and its mapping table are looked at here, and a
@@ -281,12 +340,15 @@ func islandCSSC(dir string, hasCSSC bool) error {
 				return err
 			}
 			if p == main {
+				copy(mainUUID[:], b[0x58:0x68])
 				base = m[0].addr
 				regionEnd = base + le.Uint64(b[0xE8:])
 				dynLo, dynHi = base+le.Uint64(b[0x1F0:]), base+le.Uint64(b[0x1F0:])+le.Uint64(b[0x1F8:])
 			}
 			maps = append(maps, m...)
-			files = append(files, p)
+			if source {
+				files = append(files, p)
+			}
 			return nil
 		})
 		if err != nil {
@@ -311,15 +373,19 @@ func islandCSSC(dir string, hasCSSC bool) error {
 				lo = (dynHi + islandAlign - 1) &^ (islandAlign - 1)
 			}
 		}
-		if hi > lo+islandAlign {
+		if hi > lo+islandAlign || (tls && hi == lo+islandAlign) {
 			gaps = append(gaps, &islandGap{lo, hi, lo})
 		}
+	}
+	space := uint64(islandMaxSize)
+	if tls {
+		space = 3 * 4
 	}
 	place := func(pc uint64) *islandGap {
 		var best *islandGap
 		var bestDist uint64
 		for _, g := range gaps {
-			if g.next+islandMaxSize > g.hi {
+			if g.next+space > g.hi {
 				continue
 			}
 			d := g.next - pc
@@ -335,11 +401,9 @@ func islandCSSC(dir string, hasCSSC bool) error {
 	words := map[*islandGap][]uint32{}
 	// Publish executable targets before any branch. Interrupted installs can
 	// still emulate the instructions that were not yet replaced.
-	type edit struct {
-		off  uint64
-		word uint32
-	}
+	type edit = islandEdit
 	edits := make(map[string][]edit)
+	var deferred []uint64
 	made, left, nops := 0, 0, 0
 	for _, p := range files {
 		err := mapFile(p, func(b []byte) error {
@@ -351,21 +415,51 @@ func islandCSSC(dir string, hasCSSC bool) error {
 				if m.initp&4 == 0 {
 					continue
 				}
-				eachCodeSection(b, m, func(from, size uint64) {
+				sites, indexed, err := readTLSIndex(dir, b, m)
+				if tls && err != nil {
+					return err
+				}
+				eachNamedCodeSection(b, m, func(name string, from, size uint64) {
 					for off := from; off+4 <= from+size; off += 4 {
 						w := le.Uint32(b[off:])
-						if csscKind(w) == "" {
+						if tls {
+							if indexed {
+								if expected, ok := sites[off]; !ok || w != expected {
+									continue
+								}
+							} else if !legacyTLSLibrary(name) || w&31 == 18 || w&31 == 31 {
+								continue
+							}
+						}
+						if (tls && w&mrsTpidrroMask != movFromX18) ||
+							(!tls && csscKind(w) == "") {
 							continue
 						}
 						pc := m.addr + off - m.foff
-						budget := 64
-						dead := flagsDead(b, off+4, from, from+size, &budget)
+						if tls && w&31 == 31 {
+							edits[p] = append(edits[p], edit{off, insnNop})
+							nops++
+							continue
+						}
 						g := place(pc)
 						if g == nil {
+							if tls {
+								// Packed caches can have no free page within branch
+								// range. Leave their original words usable on rollback.
+								deferred = append(deferred, pc<<5|uint64(w&31))
+							}
 							left++
 							continue
 						}
-						code, nop := islandCode(w, pc, g.next, dead)
+						var code []uint32
+						var nop bool
+						if tls {
+							code = tlsIslandCode(w, pc, g.next)
+						} else {
+							budget := 64
+							dead := flagsDead(b, off+4, from, from+size, &budget)
+							code, nop = islandCode(w, pc, g.next, dead)
+						}
 						if nop {
 							edits[p] = append(edits[p], edit{off, insnNop})
 							nops++
@@ -407,6 +501,9 @@ func islandCSSC(dir string, hasCSSC bool) error {
 		return fmt.Errorf("CSSC islands: %d gaps used, the header holds %d", len(segs), (islandAlign-0x200)/32)
 	}
 	out := make([]byte, foff)
+	if tls {
+		le.PutUint32(out[0x1fc:], tlsCachePatchVersion)
+	}
 	copy(out, "dyld_v1 idroid-islands")
 	le.PutUint32(out[0x10:], 0x200)
 	le.PutUint32(out[0x14:], uint32(len(segs)))
@@ -427,15 +524,43 @@ func islandCSSC(dir string, hasCSSC bool) error {
 		}
 		si++
 	}
-	fmt.Fprintf(os.Stderr, "fwprep: CSSC: %d islands, %d NOPs, %d left to ikernel (%d KB in %d gaps)\n",
-		made, nops, left, (foff-islandAlign)>>10, len(segs))
-	if err := writeFileAtomic(filepath.Join(dir, islandFile), out); err != nil {
+	fmt.Fprintf(os.Stderr, "fwprep: %s: %d islands, %d NOPs, %d left to ikernel (%d KB in %d gaps)\n",
+		label, made, nops, left, (foff-islandAlign)>>10, len(segs))
+	if len(deferred) > 0 {
+		// The trailer lies outside the mapped code. Older kernels ignore it.
+		// The loader checks the UUID and each original instruction before
+		// applying the software fallback to its private mapping.
+		copy(out[0x58:0x68], mainUUID[:])
+		copy(out[0x1e0:], "TSDR")
+		le.PutUint32(out[0x1e4:], uint32(len(deferred)))
+		le.PutUint64(out[0x1e8:], foff)
+		for _, site := range deferred {
+			out = le.AppendUint64(out, site)
+		}
+	}
+	if tls {
+		journal := make(map[string][]islandEdit)
+		for path, changes := range edits {
+			journal[filepath.Base(path)] = changes
+		}
+		raw, err := json.Marshal(journal)
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(filepath.Join(dir, name+".pending"), raw); err != nil {
+			return err
+		}
+	}
+	if err := writeFileAtomic(filepath.Join(dir, name), out); err != nil {
 		return err
+	}
+	if tls {
+		return resumeTLS(dir, filepath.Join(dir, name+".pending"))
 	}
 	for p, changes := range edits {
 		if err := mapFile(p, func(b []byte) error {
 			for _, change := range changes {
-				le.PutUint32(b[change.off:], change.word)
+				le.PutUint32(b[change.Off:], change.Word)
 			}
 			return nil
 		}); err != nil {
@@ -445,10 +570,26 @@ func islandCSSC(dir string, hasCSSC bool) error {
 	return nil
 }
 
+// TPIDR_EL0 holds ikernel's ThreadHost while guest code runs (kernel/entry.S).
+// Its tsd word at offset 16 is the independent Darwin thread pointer. No flags
+// or other registers change, including x18, which an app may temporarily use.
+func tlsIslandCode(w uint32, pc, target uint64) []uint32 {
+	rt := w & 31
+	return []uint32{
+		0xD53BD040 | rt,
+		0xF9400800 | rt<<5 | rt,
+		branch(target+8, pc+4),
+	}
+}
+
 // eachCodeSection calls fn with the file offset and size of each instruction section of the
 // images whose header is in the executable mapping m, as rewriteCode looks at them (not
 // corecrypto's, which checks itself).
 func eachCodeSection(b []byte, m mapping, fn func(from, size uint64)) {
+	eachNamedCodeSection(b, m, func(_ string, from, size uint64) { fn(from, size) })
+}
+
+func eachNamedCodeSection(b []byte, m mapping, fn func(name string, from, size uint64)) {
 	end := m.foff + m.size
 	for h := m.foff; h+32 <= end; h += 0x1000 {
 		if le.Uint32(b[h:]) != machMagic64 || le.Uint32(b[h+4:]) != cpuTypeArm64 {
@@ -481,7 +622,7 @@ func eachCodeSection(b []byte, m mapping, fn func(from, size uint64)) {
 				if flags&(sectInstrPure|sectInstrSome) == 0 || addr < m.addr || addr+ssize > m.addr+m.size {
 					continue
 				}
-				fn(m.foff+addr-m.addr, ssize)
+				fn(installName(b, cmds), m.foff+addr-m.addr, ssize)
 			}
 		}
 	}

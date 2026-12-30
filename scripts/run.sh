@@ -18,4 +18,10 @@ for f in build/guest/*; do
   [ -f "$f" ] && cp "$f" "$D/root/usr/local/bin/"
 done
 scripts/prepare-data.sh >/dev/null
+# Foundation checks the caller's identity. A copy under /usr/local/bin
+# always has system status and cannot exercise ordinary app behavior.
+if [ "$1" = /private/var/tmp/expressionextension ]; then
+  mkdir -p "$D/root/private/var/tmp"
+  dput build/guest/expressionextension "$D/root$1"
+fi
 exec "$IK" --root "$D/root" --panel-port 0 "$@"

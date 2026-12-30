@@ -471,6 +471,7 @@ Sys do_mmap(const uint64_t* a) {
     if (have_st && st.st_size > off) {
       uint64_t in_file = static_cast<uint64_t>(st.st_size - off);
       const uint64_t bytes = (in_file < len ? in_file : len) & ~3ull;
+      vm::mark(addr, len, true);
       loader::rewrite_tpidrro(addr, bytes);
       if (prot == (PROT_READ | PROT_EXEC)) isa_compat::note_image(addr, bytes);
     }

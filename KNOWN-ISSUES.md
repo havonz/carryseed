@@ -2,6 +2,30 @@
 
 ## Carryseed on the Mac
 
+### Third-party app compatibility checks (December 2026)
+
+Opening an app is not a guarantee that its account, network service or hardware features
+work. The following issues remain in the compatibility sample:
+
+- **台球游戏 — 真实模拟台球对抗单机小游戏** (`com.jc.billiardsforhegemony`): an older SDK
+  requested the missing private `_LSDefaults` key `securePeferencesFileURL` and terminated
+  with `NSUnknownKeyException` in the 0.17.5 baseline. The final candidate still crashes
+  with a clean app state; state preserved after diagnosis can instead remain loading.
+  A playable game is unverified.
+  A diagnostic-only missing-value stub also left it loading and is not shipped.
+- **同城租房** (`com.NuanuanTC.app`): its `api.nuanuan.net` and `apis.nuanuan.net` services
+  time out in both native macOS URLSession and the guest. The loading screen remains.
+- **古诗词云** (`cc.gushiyun.shici`): its bundled service hostname
+  `cysz.hopethink.com` returns NXDOMAIN, including through public DNS. The content list
+  remains empty. This requires the vendor's service or DNS to recover.
+- **简单点外卖** (`com.jdd.E-GetS.User`): the startup crash is addressed and the language
+  page opens, but it can report "No network". Ordering and account flows are unverified.
+
+These observations are specific to the sampled app versions and test date. Generic
+HTTPS connectivity succeeds on the same guest. Do not interpret these vendor failures
+as proof that all networking is broken, or mark a splash/loading page as a passing test.
+
+
 Carryseed draws iOS with Metal on the Mac's GPU (since 0.2.1 the only way; there is no CPU
 renderer any more). Since 0.3.0 iOS's Metal calls run on the Mac's Metal directly; before, they
 were translated to Vulkan and back to Metal (metal2vulkan and KosmicKrisp). Since 0.3.1 that is

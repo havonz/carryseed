@@ -30,7 +30,7 @@ index beb51571672a5b3fb8d426f2385182d2711afe28..699cbbbeb27105a5a99f660c9c81d467
  {
  	return _desc.mipmap_level_count;
 diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
-index 9bdb86233710c98f4cebff12fe945d09d9eaf49d..dea91843a98af29d5771f023331cb77d91a5d3bf 100644
+index d74bc4c80cdd71940bf3dd1cae3cbd30f1909042..5b1834bbe5b7ff48f45c687709e85db1faa80867 100644
 --- a/guest/bundle/tests/protocol_members.txt
 +++ b/guest/bundle/tests/protocol_members.txt
 @@ -1663,7 +1663,6 @@ newAccelerationStructureWithSize:resourceIndex: unsupported  ray tracing

@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 29 Dec 2026 18:01:12 -0800
+Subject: [PATCH] bundle: accept iOS compiler function tables
+
+Recognize the 9,2,2,2 table header emitted by the iOS compiler. Its function entries and wrapped AIR modules use the same layout as the existing supported compiler containers.
+
+Keep the existing section, stage, name and module bounds checks. Add a synthetic fixture that produces the same metallib as the established table variants. Fifteen previously rejected libraries converted with this change load successfully with native Mac Metal.
+
+Upstream-Status: Pending
+Signed-off-by: Everett <everettjf@live.com>
+---
+ guest/bundle/src/RgfxMetallibWriter.cpp | 5 +++--
+ guest/bundle/src/RgfxMetallibWriter.hpp | 2 +-
+ guest/bundle/tests/gl_tests.mm          | 5 +++++
+ 3 files changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxMetallibWriter.cpp b/guest/bundle/src/RgfxMetallibWriter.cpp
+index b7d21182282e3c3c8507e8a0cb92460ded46c0f6..0fac673102da7d13232031227217813a3a174921 100644
+--- a/guest/bundle/src/RgfxMetallibWriter.cpp
++++ b/guest/bundle/src/RgfxMetallibWriter.cpp
+@@ -173,8 +173,9 @@ bool RgfxMetallibOfClLibrary(const uint8_t *bytes, size_t length, std::vector<ui
+ 				return false;
+ 		return true;
+ 	};
+-	static const uint16_t kHead[3] = {2, 1, 1}, kHeadMacOS11[3] = {2, 3, 2};
+-	if (!headIs(kHead) && !headIs(kHeadMacOS11))
++	static const uint16_t kHead[3] = {2, 1, 1}, kHeadMacOS11[3] = {2, 3, 2},
++	                      kHeadIOS[3] = {2, 2, 2};
++	if (!headIs(kHead) && !headIs(kHeadMacOS11) && !headIs(kHeadIOS))
+ 		return false;
+ 	const uint32_t count = le32(table + 8);
+ 	if (count == 0)
+diff --git a/guest/bundle/src/RgfxMetallibWriter.hpp b/guest/bundle/src/RgfxMetallibWriter.hpp
+index 5ac1a6f147066980f7376c16238a9dc4931a2eb2..0ac0012d374f12713a20400db624b69183b8488d 100644
+--- a/guest/bundle/src/RgfxMetallibWriter.hpp
++++ b/guest/bundle/src/RgfxMetallibWriter.hpp
+@@ -77,7 +77,7 @@ std::vector<uint8_t> RgfxWriteMetallib(const RgfxMetallibFunction &f);
+ ///     zero bytes a function, the sixth "default.metallib", the seventh a u32 count and the names),
+ ///     then 8 zero bytes (not read); the sections follow from 0x68;
+ ///   - the function table: a u16 (3 on macOS 11.7.11, 8 on macOS 26.7.1, 9 on macOS 27; not
+-///     read), the u16s 2, 1 and 1 (2, 3 and 2 on macOS 11.7.11), a u32 count, then each
++///     read), the u16s 2, 1 and 1 (2, 3 and 2 on macOS 11.7.11; 2, 2 and 2 on iOS), a u32 count, then each
+ ///     function's seven u32s and its NUL-terminated name. The first u32 is the stage, as TYPE
+ ///     holds it (0 a vertex, 1 a fragment and 2 a kernel function; the first two seen on macOS
+ ///     11.7.11),
+diff --git a/guest/bundle/tests/gl_tests.mm b/guest/bundle/tests/gl_tests.mm
+index 70000058242476c3313ec6f2b9e223f2edd85ba7..cd81f8a8d8ce75997b74586c0e87dd401bae757d 100644
+--- a/guest/bundle/tests/gl_tests.mm
++++ b/guest/bundle/tests/gl_tests.mm
+@@ -514,6 +514,11 @@ void test_cl_library()
+ 	set32(c11, table, 0x00020003);
+ 	set32(c11, table + 4, 0x00020003);
+ 	CHECK(RgfxMetallibOfClLibrary(c11.data(), c11.size(), out11) && out11 == out);
++	// iOS's 9,2,2,2 table has the same entries and wrapped AIR modules.
++	std::vector<uint8_t> ciOS = container, outIOS;
++	set32(ciOS, table, 0x00020009);
++	set32(ciOS, table + 4, 0x00020002);
++	CHECK(RgfxMetallibOfClLibrary(ciOS.data(), ciOS.size(), outIOS) && outIOS == out);
+ 	// Another head after the first u16 stays refused.
+ 	CHECK(broken(table + 4, 0x00020001));
+ 	// A compile that warned: its warnings' text ahead of the other sections, read past alike; a

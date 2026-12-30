@@ -10,7 +10,7 @@ firmware.
 ## Multiple iOS versions
 
 On an Apple silicon Mac with Xcode, the iOS SDK and a running arm64 Docker engine, put
-the signed upstream Carryseed 0.17.5 application in `work/runtime/Carryseed.app`, or
+the signed upstream Carryseed 0.17.6 application in `work/runtime/Carryseed.app`, or
 point `CARRYSEED_RUNTIME` to its location. From the repository root run
 
 ```sh
@@ -54,6 +54,12 @@ in its own output directory. Use this build to test both network modes with
 the same implementation of process exit events, file actions during exec, ACL inheritance
 and permission checks, and IPv4/IPv6 TCP listeners. It reads the Darwin release for the selected phone
 firmware (25.6.0 for 23G90, 27.2.0 for 24B156).
+
+On existing devices, the first boot with 0.17.6 prepares a TLS helper for the shared
+cache. Earlier installs lack the original thread-pointer index, so the upgrade can
+identify reads in only a subset of system libraries. The local kernel also handles
+the packed cache on 23G90, where some reads need the software fallback. Keep the
+local variant for testing both OS versions with the same signal handling.
 
 ```sh
 CARRYSEED_IKERNEL=local CARRYSEED_RUNTIME="$PWD/work/runtime/Carryseed.app" tools/mac-panel/build.sh

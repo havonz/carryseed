@@ -115,7 +115,7 @@ func installOptions(dest string, system bool, cacheDir string) extractOptions {
 		prefix := filepath.Join(dest, cacheDir) + "/"
 		host := HostOptions()
 		opts.afterWrite = func(path string) error {
-			if name, ok := strings.CutPrefix(path, prefix); ok && cacheFileName.MatchString(name) {
+			if name, ok := strings.CutPrefix(path, prefix); ok && sourceCacheFile(name) {
 				return prepareCacheFile(path, host, false)
 			}
 			return nil

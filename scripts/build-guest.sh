@@ -25,8 +25,11 @@ for src in tests/guest/*.c tests/guest/*.m; do
   esac
   xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g \
     -fobjc-arc -framework Foundation -framework IOKit $extra -lsqlite3 "$src" -o "build/guest/$name"
-  # csreplace reads its own signature (csops), so it needs one: the iOS link leaves none.
-  if [ "$name" = csreplace ]; then codesign -f -s - "build/guest/$name"; fi
+  # Both tests depend on the executable's signing category. The iOS linker
+  # can leave it unsigned when building with the macOS 26 toolchain.
+  case "$name" in
+    csreplace|expressionextension) codesign -f -s - "build/guest/$name" ;;
+  esac
 done
 # The ABI tests (tests/abi), each built twice from the one source: for iOS, as abi-NAME beside
 # the others, to run under ikernel; and for this Mac itself (build/abi/xnu), whose XNU says

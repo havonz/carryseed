@@ -93,6 +93,8 @@ struct Signature {
   uint64_t slice_offset;
   uint8_t cdhash[20];
   bool has_cdhash;
+  uint8_t platform;  // CodeDirectory's platform byte (offset 38), zero for ordinary apps
+  uint32_t flags;    // CodeDirectory flags at offset 12 (big endian)
   uint64_t superblob_at;   // file offset of the CS_SuperBlob (0xfade0cc0)
   uint32_t superblob_len;  // 0: none
   uint8_t* ents;           // XML entitlements blob, with its header (malloc)
@@ -100,6 +102,40 @@ struct Signature {
   uint8_t* der;            // DER entitlements blob, with its header (malloc)
   uint32_t der_len;
 };
+
+// Firmware system programs are ad-hoc signed during preparation; their platform
+// byte can be empty. Ordinary Data executables must not inherit platform status.
+inline bool platform_binary(const char* path, const Signature& s) {
+  if (s.platform) return true;
+  if (strncmp(path, "/private/", 9) == 0) path += 8;
+  if (strncmp(path, "/var/", 5) != 0) return true;
+  // Preserve prepared Apple apps and the already supported package runtimes.
+  // A missing team alone is insufficient: repackaged apps are often teamless.
+  if (s.team[0]) return false;
+  if (strncmp(path, "/var/jb/", 8) == 0) return true;
+  constexpr char bundle[] = "/var/containers/Bundle/Application/";
+  if (strncmp(path, bundle, sizeof(bundle)-1) == 0) {
+    const char* entry = path + sizeof(bundle)-1;
+    if (strncmp(entry, ".jbroot-", 8) == 0) {
+      size_t i = 8;
+      for (; i < 24 && entry[i]; ++i)
+        if (!((entry[i] >= '0' && entry[i] <= '9') ||
+              (entry[i] >= 'a' && entry[i] <= 'f') ||
+              (entry[i] >= 'A' && entry[i] <= 'F'))) break;
+      if (i == 24 && entry[i] == '/') return true;
+    }
+    if (strncmp(s.ident, "com.apple.", 10) == 0) return true;
+  }
+  return false;
+}
+
+// Like upstream iDroid's csops model, non-ad-hoc third-party signatures use the
+// App Store category as an approximation; no certificate-chain classification
+// is performed here. Interface values are XNU's cs_blobs.h categories.
+inline uint32_t validation_category(const char* path, const Signature& s) {
+  if (platform_binary(path, s)) return 1;
+  return (s.flags & 2) ? 3 : 4;
+}
 
 inline void release(Signature* s) {
   free(s->ents);
@@ -195,6 +231,8 @@ inline bool parse(int fd, Signature* s) {
       if (blen < 8 || blen > datasize - at) continue;
       if (magic == 0xfade0c02 && (type == 0 || (type >= 0x1000 && type < 0x1005))) {
         if (type == 0 && blen >= 24) {  // identOffset at 20, teamOffset at 48 from version 0x20200
+          s->flags = be32(b + 12);
+          if (blen > 38) s->platform = b[38];
           copy_string(s->ident, sizeof s->ident, b, blen, be32(b + 20));
           if (be32(b + 8) >= 0x20200 && blen >= 52 && be32(b + 48))
             copy_string(s->team, sizeof s->team, b, blen, be32(b + 48));

@@ -363,7 +363,7 @@ func otaInstallOptions(dest string) otaOptions {
 		},
 		afterWrite: func(p string) error {
 			name, ok := strings.CutPrefix(p, filepath.Join(dest, iosCacheDir)+"/")
-			if ok && cacheFileName.MatchString(name) {
+			if ok && sourceCacheFile(name) {
 				return prepareCacheFile(p, host, false)
 			}
 			return nil

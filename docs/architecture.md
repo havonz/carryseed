@@ -46,7 +46,22 @@ everything lives in the repository. How this runs on the Mac (the VM, the GPU, t
   When another task drops the last right, the owner's IPC watcher releases its
   private descriptor even if the owner never uses a kqueue.
 - **One-time shared cache preparation (`fwprep cache`).** Ahead of boots, the dyld shared
-  cache is rebased at slide 0 with thread-pointer reads rewritten. `arm64e` code runs with
+  cache is rebased at slide 0 with thread-pointer reads rewritten. `fwprep` records
+  original `TPIDRRO_EL0` reads in UUID-bound `TSD1` indexes before changing the code,
+  then emits nearby bridges in a generated numeric subcache (`.999.dyldtls`). Each
+  reads `ThreadHost.tsd` through `TPIDR_EL0`, independently of the caller's scratch
+  `x18`, changing only the destination register. The numeric filename also loads
+  on previous kernels. Caches predating the index infer reads only in libSystem,
+  the Objective-C runtime, CoreFoundation and Foundation; other register moves
+  remain untouched. A journal records pending edits before the bridges are published.
+  Packed layouts such as iOS 26.6.2 can leave no free page within branch range.
+  In that case the subcache carries a `TSDR` table outside the mapped segments. The
+  local kernel validates the cache UUID, executable ranges and original instructions,
+  then installs software TLS reads in private pages. Older kernels ignore the table.
+  Application and dynamically mapped executable code use equivalent nearby bridges
+  with a reserved software-trap fallback when no reachable range is available.
+  Signal delivery and context restoration retain the thread's registered TSD.
+  `arm64e` code runs with
   pointer-authentication keys switched off, so signed pointers behave as plain pointers.
   CPUs with PAuth need Linux 5.13+ or a kernel with PAC key control backported, such as
   Android 5.10 GKI. The minimum without PAuth is Linux 4.19. Where a processor lacks

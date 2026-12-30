@@ -124,6 +124,35 @@ int main() {
   }
   g_dir = tmpl;
 
+  {
+    Bytes platform = code_directory("com.example.platform", "", 2);
+    platform[38] = 2;
+    put_be32(platform, 12, 0x10003);
+    const Bytes image = macho(superblob({{0, platform}}));
+    cs::Signature signature{};
+    check(parse(image, &signature) && signature.platform == 2 && signature.flags == 0x10003, "CodeDirectory platform marker and flags");
+    cs::release(&signature);
+  }
+  {
+    cs::Signature signature{};
+    const char* app = "/var/containers/Bundle/Application/UUID/App.app/App";
+    check(!cs::platform_binary(app, signature), "teamless Data app is not a platform binary");
+    check(!cs::platform_binary("/private/var/mobile/helper", signature), "private Data path has ordinary status");
+    check(cs::platform_binary("/sbin/launchd", signature), "prepared firmware keeps platform status");
+    check(cs::platform_binary("/var/jb/usr/bin/tool", signature), "rootless package runtime keeps platform status");
+    check(cs::platform_binary("/private/var/containers/Bundle/Application/.jbroot-123456789abcdef0/usr/bin/tool", signature), "RootHide package runtime keeps platform status");
+    check(!cs::platform_binary("/var/containers/Bundle/Application/.jbroot-short/tool", signature), "ordinary container name is not a package root");
+    strcpy(signature.ident, "com.apple.Preferences");
+    check(cs::platform_binary(app, signature), "migrated Apple application keeps platform status");
+    strcpy(signature.ident, "com.example.app");
+    signature.flags = 2;
+    check(cs::validation_category(app, signature) == 3, "ad hoc app has development category");
+    signature.flags = 0;
+    check(cs::validation_category(app, signature) == 4, "non-ad-hoc app has app category");
+    signature.platform = 2;
+    check(cs::platform_binary(app, signature) && cs::validation_category(app, signature) == 1,
+          "recorded platform marker keeps matching category");
+  }
   const Bytes cd = code_directory("com.example.tool", "TEAM123456", 2);
   const Bytes ents = blob(0xfade7171, "<plist><dict><key>a</key><true/></dict></plist>");
   const Bytes der = blob(0xfade7172, "\x70\x03\x02\x01\x01");
@@ -136,6 +165,7 @@ int main() {
     cs::Signature s;
     check(parse(thin, &s), "thin: parsed");
     check(!strcmp(s.ident, "com.example.tool") && !strcmp(s.team, "TEAM123456"), "thin: identifier and team");
+    check(!s.platform, "thin: ordinary CodeDirectory has no platform marker");
     check(s.has_cdhash && !memcmp(s.cdhash, digest, 20), "thin: CDHash is the SHA-256 CodeDirectory's");
     check(s.ents_len == ents.size() && !memcmp(s.ents, ents.data(), ents.size()), "thin: XML entitlements");
     check(s.der_len == der.size() && !memcmp(s.der, der.data(), der.size()), "thin: DER entitlements");

@@ -540,6 +540,10 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const 
   m.regs[3] = frame_sp + offsetof(DarwinSigFrame, si);
   m.regs[4] = frame_sp + offsetof(DarwinSigFrame, uc);
   m.regs[5] = 0;
+  // Darwin keeps the thread pointer outside the saved general registers.
+  // Guest TLS loads use x18 here, even in a handler interrupting code that
+  // temporarily clobbered it. Use the thread's registered base on entry.
+  if (th && th->tsd) m.regs[18] = th->tsd;
   m.regs[30] = orig_pc;
   m.sp = frame_sp;
   m.pc = act.tramp;
@@ -1003,6 +1007,7 @@ int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, ui
     logf("ikernel: thread_set_state: flavor %u count %u", flavor, count);
     return 4;
   }
+  if (th->tsd) uc->uc_mcontext.regs[18] = th->tsd;
   return 0;
 }
 
@@ -1097,6 +1102,7 @@ bool exception_send(ThreadHost* th, ucontext_t* uc, int type, const int64_t* cod
     } else {
       memcpy(state, buf + 44, 4 * rcount);
       taken = state_to_uc(uc, rflavor, state, rcount);
+      if (taken && th->tsd) uc->uc_mcontext.regs[18] = th->tsd;
     }
   }
   if (!taken) {
@@ -2061,7 +2067,12 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     uc->uc_mcontext.pc = reinterpret_cast<uint64_t>(idroid_guest_word_recover);
     return;
   }
-  if (!vm::in_guest(pc)) {
+  // A bad guest branch can fault on instruction fetch outside the guest
+  // address range. A host signal handler or syscall uses a host stack.
+  const bool bad_guest_fetch = (sig == SIGBUS || sig == SIGSEGV) && si->si_code > 0 &&
+      pc == reinterpret_cast<uint64_t>(si->si_addr) && vm::in_guest(uc->uc_mcontext.sp) &&
+      current_thread() && !current_thread()->in_call;
+  if (!vm::in_guest(pc) && !bad_guest_fetch) {
     // A fault in the kernel itself: report and die with the default action.
     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
          (unsigned long long)uc->uc_mcontext.regs[30],
@@ -2115,6 +2126,17 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       crash_report(sig, si, uc, "illegal instruction");
       break;
     case SIGTRAP:
+      {
+        uint32_t instruction = 0;
+        memcpy(&instruction, reinterpret_cast<void*>(uc->uc_mcontext.pc), 4);
+        if ((instruction & 0xfffffc1fu) == 0xd420fc00u) {
+          const unsigned rt = (instruction >> 5) & 31;
+          ThreadHost* th = current_thread();
+          if (th && rt != 31) uc->uc_mcontext.regs[rt] = th->tsd;
+          uc->uc_mcontext.pc += 4;
+          return;
+        }
+      }
       if (probe_hit(uc)) return;
       if (exception_deliver(sig, si, uc)) return;
       if (fault_signal_deliver(sig, si, uc)) return;
@@ -2570,6 +2592,7 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
 
   auto& m = uc->uc_mcontext;
   for (int i = 0; i < 29; ++i) m.regs[i] = dmc.ss.x[i];
+  if (th && th->tsd) m.regs[18] = th->tsd;
   m.regs[29] = dmc.ss.fp;
   m.regs[30] = dmc.ss.lr;
   m.sp = dmc.ss.sp;

@@ -2,7 +2,7 @@
 
 // Code signatures of guest executables: the identifier, team ID and entitlements from the
 // Mach-O's embedded signature (LC_CODE_SIGNATURE superblob), for csops. Nothing is
-// verified; the firmware's binaries are all platform binaries.
+// verified here; system programs and Data-volume applications have distinct status.
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -224,10 +224,22 @@ Sys csops(Ctx&, const uint64_t* a) {
   const int32_t target_pid = pid ? pid : proc::self_pid();
   if (!proc::image_of(target_pid, gpath, sizeof gpath, &img)) return Sys::fail(d::ESRCH_);
   switch (ops) {
-    case 0: {  // STATUS: as a hardened, validated platform binary: CS_VALID, HARD, KILL,
+    case 0: {  // STATUS: system programs retain their validated platform status;
                // RESTRICT, ENFORCEMENT, REQUIRE_LV, ENTITLEMENTS_VALIDATED, DYLD_PLATFORM,
                // PLATFORM_BINARY, SIGNED (daemons trust entitlements only when validated)
       uint32_t flags = 0x1 | 0x100 | 0x200 | 0x800 | 0x1000 | 0x2000 | 0x4000 | 0x2000000 | 0x4000000 | 0x20000000;
+      {
+        std::lock_guard<std::mutex> lock(g_sig_mu);
+        const Sig* s = sig_of(gpath, &img);
+        // fwprep preserves the firmware's system directories, while user
+        // executables and application containers live on the Data volume.
+        // Ad-hoc signing may leave the CodeDirectory platform byte empty.
+        if (!codesign_parse::platform_binary(gpath, *s)) {
+          // CS_VALID, CS_SIGNED, CS_ENTITLEMENTS_VALIDATED plus the
+          // executable's recorded signing options, not every hardening option.
+          flags = 0x20004001u | (s->flags & 0x00013b02u);
+        }
+      }
       if (proc::tweak_injected(target_pid)) {
         flags &= ~(0x100u | 0x200u | 0x800u | 0x2000u);
         flags |= 0x10000000u;  // CS_DEBUGGED for this managed injection target
@@ -291,8 +303,9 @@ Sys csops(Ctx&, const uint64_t* a) {
       memcpy(reinterpret_cast<uint8_t*>(uaddr) + 8, id, idlen);
       return Sys::ok();
     }
-    case 17: {  // VALIDATION_CATEGORY: platform
-      uint32_t cat = 1;
+    case 17: {  // VALIDATION_CATEGORY: consistent with STATUS for Data executables
+      std::lock_guard<std::mutex> lock(g_sig_mu);
+      const uint32_t cat = codesign_parse::validation_category(gpath, *sig_of(gpath, &img));
       if (usize >= 4) memcpy(reinterpret_cast<void*>(uaddr), &cat, 4);
       return Sys::ok();
     }

@@ -44,10 +44,10 @@ Signed-off-by: Everett <everettjf@live.com>
  guest/bundle/src/RgfxRenderPipelineState.mm   | 83 ++++++++++++-------
  guest/bundle/src/RgfxSerializer.cpp           |  6 +-
  guest/bundle/src/RgfxSerializer.hpp           |  7 +-
- guest/bundle/tests/protocol_members.txt       |  2 +-
+ guest/bundle/tests/protocol_members.txt       | 32 +++----
  guest/bundle/tests/protocol_tests.mm          | 24 +++++-
  guest/bundle/tests/shell_tests.mm             |  1 +
- 33 files changed, 493 insertions(+), 93 deletions(-)
+ 33 files changed, 508 insertions(+), 108 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/cbindgen.toml b/crates/reims-vgpu-graphics/cbindgen.toml
 index ef9835d18688f664399914a30db45a801a05eadb..60feab40fc5f2b193458a703d964369556edd1c7 100644
@@ -1363,7 +1363,7 @@ index 69fb0780d460aade6a9b7703a99aa566d167e2b8..8fb8bde7f2903cd69d299767dc21276a
  	/// Sets `count` of table `table`'s entries from `first` to the handles `handles` names (0 a
  	/// nil entry) through FUNCTION_TABLE_SET messages, which the device does not answer and
 diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
-index d76fa5f8112d5d0eb2848faa6845938722609d01..a146a1bf09a8c0d94623d6bbd99f6028b777137b 100644
+index d76fa5f8112d5d0eb2848faa6845938722609d01..5aef6ee4c45522f1616c79cbb0b4650daf3f74d1 100644
 --- a/guest/bundle/tests/protocol_members.txt
 +++ b/guest/bundle/tests/protocol_members.txt
 @@ -868,7 +868,7 @@ supportsFragmentBufferWrites implemented
@@ -1375,6 +1375,100 @@ index d76fa5f8112d5d0eb2848faa6845938722609d01..a146a1bf09a8c0d94623d6bbd99f6028
  supportsGFXIndirectCommandBuffers implemented
  supportsGPUStatistics base %spi-no-counters
  supportsGlobalVariableBindingInDylibs base %spi-no-dylibs
+@@ -1134,8 +1134,8 @@ setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange: implemented
+ setFragmentSamplerStates:withRange: implemented
+ setFragmentTexture:atIndex: implemented
+ setFragmentTextures:withRange: implemented
+-setFragmentVisibleFunctionTable:atBufferIndex: partial function pointers
+-setFragmentVisibleFunctionTables:withBufferRange: partial function pointers
++setFragmentVisibleFunctionTable:atBufferIndex: implemented
++setFragmentVisibleFunctionTables:withBufferRange: implemented
+ setFrontFacingWinding: implemented
+ setLabel: implemented
+ setMeshBuffer:offset:atIndex: partial mesh shading (the host makes no mesh pipeline)
+@@ -1182,8 +1182,8 @@ setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange: implemented
+ setTileSamplerStates:withRange: implemented
+ setTileTexture:atIndex: implemented
+ setTileTextures:withRange: implemented
+-setTileVisibleFunctionTable:atBufferIndex: partial function pointers
+-setTileVisibleFunctionTables:withBufferRange: partial function pointers
++setTileVisibleFunctionTable:atBufferIndex: implemented
++setTileVisibleFunctionTables:withBufferRange: implemented
+ setTriangleFillMode: implemented
+ setVertexAccelerationStructure:atBufferIndex: partial ray tracing
+ setVertexAmplificationCount:viewMappings: implemented
+@@ -1203,8 +1203,8 @@ setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange: implemented
+ setVertexSamplerStates:withRange: implemented
+ setVertexTexture:atIndex: implemented
+ setVertexTextures:withRange: implemented
+-setVertexVisibleFunctionTable:atBufferIndex: partial function pointers
+-setVertexVisibleFunctionTables:withBufferRange: partial function pointers
++setVertexVisibleFunctionTable:atBufferIndex: implemented
++setVertexVisibleFunctionTables:withBufferRange: implemented
+ setViewport: implemented
+ setViewports:count: implemented
+ setVisibilityResultMode:offset: implemented
+@@ -1792,13 +1792,13 @@ setLineWidth: implemented
+ setMeshAccelerationStructure:atBufferIndex: partial ray tracing
+ setMeshIntersectionFunctionTable:atBufferIndex: partial ray tracing
+ setMeshIntersectionFunctionTables:withBufferRange: partial ray tracing
+-setMeshVisibleFunctionTable:atBufferIndex: partial function pointers
+-setMeshVisibleFunctionTables:withBufferRange: partial function pointers
++setMeshVisibleFunctionTable:atBufferIndex: implemented
++setMeshVisibleFunctionTables:withBufferRange: implemented
+ setObjectAccelerationStructure:atBufferIndex: partial ray tracing
+ setObjectIntersectionFunctionTable:atBufferIndex: partial ray tracing
+ setObjectIntersectionFunctionTables:withBufferRange: partial ray tracing
+-setObjectVisibleFunctionTable:atBufferIndex: partial function pointers
+-setObjectVisibleFunctionTables:withBufferRange: partial function pointers
++setObjectVisibleFunctionTable:atBufferIndex: implemented
++setObjectVisibleFunctionTables:withBufferRange: implemented
+ setPointSize: absent %spi-neither
+ setPrimitiveRestartEnabled: implemented
+ setPrimitiveRestartEnabled:index: implemented
+@@ -1833,7 +1833,7 @@ emulationPrimitiveTopology metal 0, as both x86 Macs' fresh pipeline answers (%s
+ emulationVertexShaderIntermediateBufferSlot metal 0, as both x86 Macs' fresh pipeline answers (%spi-answers) and Metal's base pipeline answers until its emulation is set up (unmeasured, %pipe-base): no pipeline of the device emulates mesh shaders
+ explicitVisibilityGroupID metal 0, as both x86 Macs' fresh pipeline answers (%spi-answers); the device makes no visibility groups
+ fragmentDebugInstrumentationData metal nil, as Metal's base pipeline answers for one made without debug instrumentation (unmeasured, %pipe-base; %spi-answers): the device instruments no shader
+-fragmentFunctionHandleWithFunction: unsupported function pointers
++fragmentFunctionHandleWithFunction: implemented
+ fragmentGlobalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ fragmentGlobalConstantsSize metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ functionReflectionWithFunctionDescriptor:stage: metal raises an unrecognized selector, as Metal's base pipeline does: it sends itself doesNotRecognizeSelector: (unmeasured, %pipe-base)
+@@ -1842,7 +1842,7 @@ getVertexShaderTelemetryID metal the low 32 bits of uniqueIdentifier, as Metal's
+ gpuAddress metal 0 for every pipeline, one that supports indirect command buffers too, as Metal's answer (measured: M3 Max, macOS 27)
+ gpuHandle metal resourceIndex, as Metal's base pipeline answers (unmeasured, %pipe-base; %spi-answers)
+ meshDebugInstrumentationData metal nil, as Metal's base pipeline answers for one made without debug instrumentation (unmeasured, %pipe-base; %spi-answers): the device instruments no shader
+-meshFunctionHandleWithFunction: unsupported function pointers
++meshFunctionHandleWithFunction: implemented
+ meshGlobalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ meshGlobalConstantsSize metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ newFragmentIntersectionFunctionTableWithDescriptor: implemented
+@@ -1860,7 +1860,7 @@ newVisibleFunctionTableFromObjectStageWithDescriptor: implemented
+ newVisibleFunctionTableFromTileStageWithDescriptor: implemented
+ newVisibleFunctionTableFromVertexStageWithDescriptor: implemented
+ objectDebugInstrumentationData metal nil, as Metal's base pipeline answers for one made without debug instrumentation (unmeasured, %pipe-base; %spi-answers): the device instruments no shader
+-objectFunctionHandleWithFunction: unsupported function pointers
++objectFunctionHandleWithFunction: implemented
+ objectGlobalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ objectGlobalConstantsSize metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ pipelineBinaries metal an empty dictionary, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+@@ -1880,13 +1880,13 @@ setUsesMeshShaderEmulation: metal does nothing: Metal's base pipeline stores a f
+ shaderValidationState metal MTLShaderValidationDisabled, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers) and shaderValidation answers (%no-validation)
+ textureWriteRoundingMode implemented
+ tileDebugInstrumentationData metal nil, as Metal's base pipeline answers for one made without debug instrumentation (unmeasured, %pipe-base; %spi-answers): the device instruments no shader
+-tileFunctionHandleWithFunction: unsupported function pointers
++tileFunctionHandleWithFunction: implemented
+ tileGlobalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ tileGlobalConstantsSize metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ uniqueIdentifier implemented
+ usesMeshShaderEmulation metal NO, as both x86 Macs' fresh pipeline answers (%spi-answers): the device carries mesh draws to the host, so no pipeline of it emulates mesh shaders
+ vertexDebugInstrumentationData metal nil, as Metal's base pipeline answers for one made without debug instrumentation (unmeasured, %pipe-base; %spi-answers): the device instruments no shader
+-vertexFunctionHandleWithFunction: unsupported function pointers
++vertexFunctionHandleWithFunction: implemented
+ vertexGlobalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ vertexGlobalConstantsSize metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
+ [RgfxResidencySet]
 diff --git a/guest/bundle/tests/protocol_tests.mm b/guest/bundle/tests/protocol_tests.mm
 index 028eaf736a85819a307b80956d0485074e78e787..7b4e46f948acda40170ed3f0420e48651e448799 100644
 --- a/guest/bundle/tests/protocol_tests.mm

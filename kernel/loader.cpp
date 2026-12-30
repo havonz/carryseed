@@ -103,13 +103,36 @@ int to_host_prot(uint32_t p) {
   return r;
 }
 
-void map_cache_file(const char* host_path, bool first) {
+struct CacheTLS {
+  std::vector<vm::Range> executable;
+  std::vector<uint64_t> deferred;
+};
+
+void map_cache_file(const char* host_path, bool first, CacheTLS& tls) {
   int fd = open(host_path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) fatal("open %s: %s", host_path, strerror(errno));
   uint8_t hdr[0x200];
   if (pread(fd, hdr, sizeof hdr, 0) != sizeof hdr || memcmp(hdr, "dyld_v1", 7) != 0) {
     close(fd);
     return;
+  }
+  // fwprep writes TSDR only for caches whose executable mappings leave
+  // no nearby space for some TLS reads. Never persist the runtime traps.
+  const char* leaf = strrchr(host_path, '/') + 1;
+  const bool helper = !first && !strcmp(leaf + strlen(g_cache_name), ".999.dyldtls");
+  if (helper && !memcmp(hdr + 0x1e0, "TSDR", 4)) {
+    const uint32_t count = rd<uint32_t>(hdr + 0x1e4);
+    const uint64_t offset = rd<uint64_t>(hdr + 0x1e8);
+    const uint64_t bytes = uint64_t(count) * sizeof(uint64_t);
+    struct stat st;
+    if (rd<uint32_t>(hdr + 0x1fc) != 3 || memcmp(hdr + 0x58, g_cache.uuid, 16) ||
+        !count || count > (1u << 20) ||
+        offset < vm::kPage || offset % vm::kPage || fstat(fd, &st) ||
+        offset > uint64_t(st.st_size) || uint64_t(st.st_size) - offset != bytes)
+      fatal("invalid TLS table in %s", leaf);
+    tls.deferred.resize(count);
+    if (pread(fd, tls.deferred.data(), bytes, offset) != static_cast<ssize_t>(bytes))
+      fatal("short TLS table in %s", leaf);
   }
   int wr_file_idx = -1;
   uint32_t moff = rd<uint32_t>(hdr + 0x10), mcount = rd<uint32_t>(hdr + 0x14);
@@ -126,6 +149,8 @@ void map_cache_file(const char* host_path, bool first) {
                    MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(cm.file_off));
     if (r == MAP_FAILED) fatal("map %s @%#llx: %s", host_path, (unsigned long long)cm.addr, strerror(errno));
     vm::mark(cm.addr, cm.size, true);
+    if (!helper && (cm.init_prot & 5) == 5 && !(cm.max_prot & 2))
+      tls.executable.push_back({cm.addr, cm.addr + cm.size});
     if (first && (!g_cache.base || cm.addr < g_cache.base)) g_cache.base = cm.addr;
     if ((cm.addr & (vm::kPage - 1)) || (cm.size & (vm::kPage - 1))) {
       g_cache_overflow = true;
@@ -387,16 +412,17 @@ bool is_safe_svc_next(uint32_t next) {
 
 // Finds a free guest range of `len` bytes in the shared region within ARM64 `b` range
 // (±120 MiB) of every address in [lo, hi).
-uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len) {
+uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len,
+                               uint64_t floor = vm::kSharedRegionBase) {
   constexpr uint64_t kMaxSpan = 0x07800000ull;  // 120 MiB (< 128 MiB B limit)
   uint64_t up_start = vm::round_up(hi);
   uint64_t up_end = lo + kMaxSpan;
-  if (up_start < vm::kSharedRegionBase) up_start = vm::kSharedRegionBase;
+  if (up_start < floor) up_start = floor;
   for (uint64_t a = up_start; a + len <= up_end && a + len <= vm::kNestingStart; a += vm::kPage) {
     if (vm::is_free(a, len)) return a;
   }
-  uint64_t dn_end = hi > kMaxSpan ? hi - kMaxSpan : vm::kSharedRegionBase;
-  if (dn_end < vm::kSharedRegionBase) dn_end = vm::kSharedRegionBase;
+  uint64_t dn_end = hi > kMaxSpan ? hi - kMaxSpan : floor;
+  if (dn_end < floor) dn_end = floor;
   uint64_t dn_start = vm::round_down(lo);
   if (dn_start >= len + dn_end) {
     for (uint64_t a = dn_start - len; a >= dn_end; a -= vm::kPage) {
@@ -636,13 +662,14 @@ void map_shared_cache(const char* guest_dir) {
   if (!d) fatal("cache dir %s: %s", host, strerror(errno));
   char main_path[path::kMax];
   snprintf(main_path, sizeof main_path, "%s/%s", host, g_cache_name);
-  map_cache_file(main_path, true);
+  CacheTLS tls;
+  map_cache_file(main_path, true, tls);
   if (!g_cache.base) fatal("no shared cache at %s", main_path);
   while (dirent* e = readdir(d)) {
     if (!is_subcache(e->d_name)) continue;
     char p[path::kMax];
     snprintf(p, sizeof p, "%s/%s", host, e->d_name);
-    map_cache_file(p, false);
+    map_cache_file(p, false, tls);
   }
   closedir(d);
   // Match fwprep's 24B156 UUIDs. QuartzCore is shared, but some audio
@@ -662,6 +689,22 @@ void map_shared_cache(const char* guest_dir) {
     }
   } else if (g_cache_name == kArm64e && gpu::present() && !identity::mac()) {
     restore_replaced_words(host);
+  }
+  // All subcaches must be mapped before checking the fallback sites.
+  if (!tls.deferred.empty()) {
+    std::vector<std::pair<uint64_t, uint32_t>> patches;
+    patches.reserve(tls.deferred.size());
+    for (uint64_t site : tls.deferred) {
+      const uint64_t pc = site >> 5;
+      const uint32_t reg = site & 31;
+      auto contains = [pc](vm::Range r) { return pc >= r.lo && pc + 4 <= r.hi; };
+      if ((pc & 3) || reg == 31 || !std::any_of(tls.executable.begin(), tls.executable.end(), contains) ||
+          *reinterpret_cast<const uint32_t*>(pc) != (0xAA1203E0u | reg))
+        fatal("mismatched TLS read at %#llx", (unsigned long long)pc);
+      patches.emplace_back(pc, 0xD420FC00u | (reg << 5));
+    }
+    patch_pages_words(patches);
+    ILOG(kLoad, "shared cache: %zu software TLS reads", patches.size());
   }
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
@@ -734,18 +777,56 @@ void reset_and_map_shared_cache(const char* guest_dir) {
 }
 
 void rewrite_tpidrro(uint64_t addr, uint64_t len) {
-  // mrs xN, tpidrro_el0 -> mov xN, x18 (guest thread pointer lives in x18);
-  // mrs xN, tpidr_el0   -> mov xN, xzr (guest CPU 0; TPIDR_EL0 holds ThreadHost*).
+  // TPIDRRO_EL0 is independent of x18. Use small nearby code blocks, as fwprep
+  // does for the shared cache. TPIDR_EL0 reads in guest code still report CPU 0.
   auto* w = reinterpret_cast<uint32_t*>(addr);
   uint64_t n = len / 4, hits = 0;
+  std::vector<uint64_t> sites;
   for (uint64_t i = 0; i < n; ++i) {
     if ((w[i] & 0xFFFFFFE0u) == 0xD53BD060u) {
-      w[i] = 0xAA1203E0u | (w[i] & 31);
+      if ((w[i] & 31) == 31) w[i] = 0xD503201Fu;
+      else sites.push_back(addr + i*4);
       ++hits;
     } else if ((w[i] & kMrsTpidrMask) == kMrsTpidrEl0) {
       w[i] = kMovFromXzr | (w[i] & 31);
       ++hits;
     }
+  }
+  for (size_t begin = 0; begin < sites.size();) {
+    size_t end = begin + 1;
+    while (end < sites.size() && sites[end] - sites[begin] < (64ull << 20)) ++end;
+    const uint64_t bytes = vm::round_up((end - begin) * 12);
+    uint64_t at = 0;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+      at = alloc_trampoline_near(sites[begin], sites[end-1]+4, bytes, vm::kGuestLo);
+      if (!at || vm::claim(at, bytes)) break;
+      at = 0;
+    }
+    if (at) {
+      void* memory = mmap(reinterpret_cast<void*>(at), bytes, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+      if (memory == MAP_FAILED) { vm::release(at, bytes); at = 0; }
+    }
+    for (size_t i = begin; i < end; ++i) {
+      auto* site = reinterpret_cast<uint32_t*>(sites[i]);
+      const uint32_t rt = *site & 31;
+      const uint64_t target = at + (i-begin)*12;
+      uint32_t forward = 0, backward = 0;
+      if (at && encode_b(sites[i], target, &forward) && encode_b(target+8, sites[i]+4, &backward)) {
+        auto* code = reinterpret_cast<uint32_t*>(target);
+        code[0] = kMrsTpidrEl0 | rt;
+        code[1] = 0xF9400800u | (rt<<5) | rt;  // ThreadHost.tsd at offset 16
+        code[2] = backward;
+        *site = forward;
+      } else {
+        *site = 0xD420FC00u | (rt<<5);  // software TLS read when no nearby range is free
+      }
+    }
+    if (at) {
+      __builtin___clear_cache(reinterpret_cast<char*>(at), reinterpret_cast<char*>(at+bytes));
+      mprotect(reinterpret_cast<void*>(at), bytes, PROT_READ | PROT_EXEC);
+    }
+    begin = end;
   }
   if (hits) {
     __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
@@ -852,6 +933,20 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out, bool
     slide = vm::allocate(aligned_total + vm::kPage, 0x104000000ull);
     if (!slide) { close(fd); return 12; }
     dyld_tramp = slide + aligned_total;
+  }
+  // Reserve later segments before allocating TLS code beside __TEXT.
+  for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
+    uint32_t cmd, size = macho::command_at(cmds, sizeofcmds, off, &cmd);
+    if (!size) { close(fd); return 8; }
+    if (cmd == 0x19 && size >= 72) {
+      const uint64_t start = rd<uint64_t>(cmds+off+24) + slide;
+      const uint64_t length = rd<uint64_t>(cmds+off+32);
+      if (length && start >= vm::kGuestLo) {
+        if (!vm::range_in_guest(start, length)) { close(fd); return 8; }
+        vm::mark(start, length, true);
+      }
+    }
+    off += size;
   }
   for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
     uint32_t cmd, size = macho::command_at(cmds, sizeofcmds, off, &cmd);
