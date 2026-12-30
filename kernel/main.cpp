@@ -30,6 +30,7 @@
 #include "ipc.h"
 #include "iokit.h"
 #include "shm.h"
+#include "acl.h"
 #include "nosigpipe.h"
 #include "proc.h"
 #include "iokit.h"
@@ -255,6 +256,7 @@ int main(int argc, char** argv) {
   }
   ipc::init(first_pid);
   proc::init_first(first_pid);
+  acl::init_groups();
   path::make_tty_names();
   fileport::init();
   memobj::init();

@@ -14,6 +14,7 @@ add_executable(ikernel
   kernel/main.cpp
   kernel/log.cpp
   kernel/darwin.cpp
+  kernel/acl.cpp
   kernel/nosigpipe.cpp
   kernel/vm.cpp
   kernel/mapeof.cpp

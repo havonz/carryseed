@@ -19,19 +19,19 @@ build() {
 k() { for f in "$@"; do echo "kernel/$f.cpp"; done; }
 build machotest
 build crashreporttest
-build pathtest $(k path darwin)
+build pathtest $(k path darwin acl proc)
 build fdtest $(k bsd_fd darwin path)
 build waittest $(k shm)
 build socktest $(k bsd_net nosigpipe shm darwin wifi)
 build stattest $(k darwin path)
-build xattrtest $(k darwin path)
+build xattrtest $(k darwin path acl)
 build pkgspawntest
 build torchtest $(k torch hostlink shm)
 build fileporttest $(k fileport ipc shm log)
 build personatest
 build msgtest $(k ipc shm)
 build memobjtest $(k memobj shm)
-build iokittest $(k iokit path darwin shm log wifi)
+build iokittest $(k iokit path darwin acl shm log wifi)
 build wifitest $(k wifi shm)
 build signtest
 build codesigntest

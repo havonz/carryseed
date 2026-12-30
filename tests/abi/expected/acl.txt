@@ -1,0 +1,24 @@
+deny write: access=-1 open=0 append=1
+allow read: access=0 open=1
+unprivileged owner: exit 0
+initial: none
+set by fd: r=0 errno=0
+read by path: 68 bytes count 1 first 2/8 second 0/0
+read by link: 68 bytes count 1 first 2/8 second 0/0
+getattrlist: r=0 length=80 offset=8 bytes=68
+fsetattrlist: r=0 errno=0
+read after fsetattrlist: 68 bytes count 1 first 2/8 second 0/0
+parent: 68 bytes count 1 first 162/400 second 0/0
+subdirectory: 68 bytes count 1 first 72/400 second 0/0
+grandchild: 68 bytes count 1 first 12/400 second 0/0
+bulk enumeration on O_SYMLINK: entries=1 errno=0
+explicit and inherited: 92 bytes count 2 first 2/8 second 12/400
+clone: r=0 errno=0
+clone inherits: 68 bytes count 1 first 12/400 second 0/0
+clone with ACL: r=0 errno=0
+clone preserves and inherits: 92 bytes count 2 first 2/8 second 12/400
+rename preserves: 68 bytes count 1 first 2/8 second 0/0
+unlinked fd: 68 bytes count 1 first 2/8 second 0/0
+clear by fd: r=0 errno=0
+after clear: none
+end: reached

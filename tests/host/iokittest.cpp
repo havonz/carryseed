@@ -56,6 +56,10 @@ const Identity& get() {
 }  // namespace identity
 
 namespace proc {
+Cred& cred() {
+  static Cred cr{};
+  return cr;
+}
 Transfers& transfers() {
   static Transfers t{};
   return t;

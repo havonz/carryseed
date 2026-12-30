@@ -935,6 +935,9 @@ func jobCmd(args []string) error {
 	// on to the launchd migration only).
 	stageErr := stageSystemApps(*root)
 	profile := launchdProfileFor(*root)
+	if !profile.watch && !profile.vision && !profile.tv {
+		stageErr = errors.Join(stageErr, restoreSystemGroupACLs(*root))
+	}
 	profile.auth = *auth && authPackageInstalled(*root) && !profile.watch && !profile.vision && !profile.tv
 	jobErr := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), profile)
 	if jobErr == nil {

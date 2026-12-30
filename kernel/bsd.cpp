@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "acl.h"
 #include "bsd_lock.h"
 #include "bsd_fd.h"
 #include "commpage.h"
@@ -242,7 +243,8 @@ Sys open_installer_fifo(const char* name, int flags) {
   return host(open(fifo, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (flags & O_NONBLOCK)));
 }
 
-Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
+Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode, uint64_t security = 0,
+            uint32_t uid = proc::kAuthIdNone, uint32_t gid = proc::kAuthIdNone) {
   const char* gpth = gstr(p);
   if (!gpth) return Sys::fail(d::EFAULT_);
   char host_path[path::kMax];
@@ -263,7 +265,6 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   }
   uint32_t want = static_cast<uint32_t>(mode) & 07777;
   bool narrow = (lflags & O_CREAT) && (want & 0600) != 0600;
-  bool creating = (lflags & O_CREAT) && access(host_path, F_OK) != 0;
   bool raw;
   uint32_t rdev;
   char image[path::kMax];
@@ -315,9 +316,44 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (!strcmp(host_path, torch::kDevice))
     return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
                                    (lflags & O_NONBLOCK) != 0));
-  int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
-  if (fd >= 0 && narrow) d::set_guest_mode(nullptr, fd, want);
-  if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
+  // Never apply initial metadata to an existing file. A successful
+  // exclusive create identifies the creator even when two opens race.
+  int fd = -1;
+  if ((lflags & O_CREAT) && !(lflags & O_PATH)) {
+    acl::FileSec initial;
+    if (security) {
+      if (int e = acl::copy_in(initial, security)) return Sys::fail(e);
+    }
+    if (access(host_path, F_OK) != 0) {
+      if (errno != ENOENT) return Sys::fail(d::err(errno));
+      if (int e = acl::initial_owner(uid, gid)) return Sys::fail(e);
+      if (int e = acl::check_parent(host_path, acl::kWrite)) return Sys::fail(e);
+      fd = open(host_path, lflags | O_EXCL, narrow ? (want | 0600) : want);
+      if (fd < 0 && errno != EEXIST) return Sys::fail(d::err(errno));
+    }
+    if (fd < 0 && (lflags & O_EXCL)) return Sys::fail(d::EEXIST_);
+    if (fd >= 0) {
+      int e = narrow ? d::set_guest_mode(nullptr, fd, want) : 0;
+      if (!e) e = d::set_owner(host_path, fd, uid, gid, true, true);
+      if (!e) e = acl::inherit(host_path, fd, false, security ? &initial : nullptr);
+      if (e) {
+        struct stat created, current;
+        if (!fstat(fd, &created) && !lstat(host_path, &current) &&
+            current.st_dev == created.st_dev && current.st_ino == created.st_ino) unlink(host_path);
+        close(fd);
+        return Sys::fail(e);
+      }
+    }
+  }
+  if (fd < 0) {
+    if (!(lflags & O_PATH) && !(dflags & d::O_EVTONLY_)) {
+      uint32_t required = (lflags & O_ACCMODE) == O_WRONLY ? 0 : acl::kRead;
+      if ((lflags & O_ACCMODE) != O_RDONLY) required |= (lflags & O_APPEND) ? acl::kAppend : acl::kWrite;
+      if (lflags & O_TRUNC) required |= acl::kWrite;
+      if (int e = acl::check(host_path, -1, required, follow)) return Sys::fail(e);
+    }
+    fd = open(host_path, lflags & ~O_CREAT);
+  }
   ILOG(kPath, "open %s -> %d", host_path, fd);
   return host(fd);
 }
@@ -333,34 +369,13 @@ int access_guest(const char* host_path, int mode, bool use_effective) {
     if (e != d::EACCES_) return e;
   }
   d::apply_guest_mode(st, host_path, -1, true);
-  const proc::Cred& cr = proc::cred();
-  const uint32_t uid = use_effective ? cr.euid : cr.ruid;
-  const uint32_t gid = use_effective ? cr.egid : cr.rgid;
-  if (uid == 0) {
-    if ((mode & X_OK) && !S_ISDIR(st.st_mode) && !(st.st_mode & 0111)) return d::EACCES_;
-    return 0;
-  }
-  const int shift = st.st_uid == uid ? 6 : st.st_gid == gid ? 3 : 0;
-  const uint32_t bits = (static_cast<uint32_t>(st.st_mode) >> shift) & 7;
-  if ((mode & R_OK) && !(bits & 4)) return d::EACCES_;
-  if ((mode & W_OK) && !(bits & 2)) return d::EACCES_;
-  if ((mode & X_OK) && !(bits & 1)) return d::EACCES_;
+  acl::FileSec fs;
+  if (int e = acl::read(fs, host_path, -1)) return e;
+  const auto rights = acl::rights(fs, st, use_effective);
+  if ((mode & R_OK) && !(rights & acl::kRead)) return d::EACCES_;
+  if ((mode & W_OK) && !(rights & acl::kWrite)) return d::EACCES_;
+  if ((mode & X_OK) && !(rights & acl::kExecute)) return d::EACCES_;
   return 0;
-}
-
-// stat64_extended reports the required size even when the caller's buffer is short.
-// Unlike getattrlist, it returns a filesec with KAUTH_FILESEC_NOACL for a missing ACL.
-__attribute__((noinline)) Sys stat_security(const char* path, int fd, bool follow, uint64_t buf, uint64_t size) {
-  uint64_t cap;
-  if (!copy_in(&cap, size, sizeof cap)) return Sys::fail(d::EFAULT_);
-  d::FileSecurity acl;
-  uint64_t len = d::read_acl(path, fd, follow, acl);
-  if (!len) {
-    acl = d::FileSecurity{};
-    len = d::FileSecurity::header;
-  }
-  if (buf && cap >= len && !copy_out(buf, &acl, len)) return Sys::fail(d::EFAULT_);
-  return copy_out(size, &len, sizeof len) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
 Sys do_stat(const char* host_path, bool follow, uint64_t out) {
@@ -1676,12 +1691,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     // protection classes do not exist here; the file is opened as usual.
     case B_open_dprotected_np: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[4]));
     case B_openat_dprotected_np: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[5]));
-    // open_extended(path, flags, uid, gid, mode, xsecurity): the owner a new file is to get
-    // and an ACL it is to carry. Ownership here is the guest's own record, kept beside the file
-    // (an extended attribute, darwin::set_owner), and a new file takes its creator's
-    // credentials there, so an explicit uid and gid are not acted on: the file is the caller's.
-    // The open path still ignores a creation-time ACL. Later chmod_extended can set one.
-    case B_open_extended: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[4]));
+    case B_open_extended:
+      return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[4]), a[5], a[2], a[3]);
     case B_openat: case B_openat_nocancel: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[3]));
     case B_dup: return duplicated(static_cast<int>(a[0]), dup(static_cast<int>(a[0])));
     case B_dup2: {
@@ -1743,20 +1754,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return Sys::ok();
     }
     case B_stat64: case B_lstat64: case B_stat64_extended: case B_lstat64_extended: {
-      // _extended: (path, stat*, xsecurity*, size_t* xsecurity_size) also gives the
-      // file's ACL, if requested.
       char hp[path::kMax];
       bool follow = n == B_stat64 || n == B_stat64_extended;
       if (int e = path::resolve(gstr(a[0]), follow, hp)) return Sys::fail(e);
       Sys r = do_stat(hp, follow, a[1]);
-      if (!r.err && (n == B_stat64_extended || n == B_lstat64_extended) && a[3])
-        return stat_security(hp, -1, follow, a[2], a[3]);
+      if (!r.err && (n == B_stat64_extended || n == B_lstat64_extended))
+        r.err = acl::stat_extended(hp, -1, follow, a[2], a[3]);
       return r;
     }
     case B_fstat64_extended: {
       uint64_t args[2] = {a[0], a[1]};
       Sys r = bsd(c, B_fstat64, args);
-      if (!r.err && a[3]) return stat_security(nullptr, static_cast<int>(a[0]), true, a[2], a[3]);
+      if (!r.err) r.err = acl::stat_extended(nullptr, static_cast<int>(a[0]), true, a[2], a[3]);
       return r;
     }
     case B_fstatat64: {

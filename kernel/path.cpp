@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "acl.h"
 #include "darwin.h"
 #include "log.h"
 
@@ -107,6 +108,7 @@ int chdir(const char* guest, bool thread) {
   struct stat st;
   if (stat(host, &st) != 0) return darwin::err(errno);
   if (!S_ISDIR(st.st_mode)) return darwin::ENOTDIR_;
+  if (int e = acl::check(host, -1, acl::kExecute)) return e;
   if (thread) {
     t_cwd = resolved;
   } else {
@@ -198,6 +200,9 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
       pos = 0;
       out[0] = '/'; out[1] = 0; olen = 1;
       continue;
+    }
+    if (!last && S_ISDIR(st.st_mode)) {
+      if (int e = acl::check(tmp, -1, acl::kExecute, false)) return e;
     }
     if (!S_ISLNK(st.st_mode)) continue;
     // A lookup that may not pass through a link at all stops at the first one it meets in

@@ -51,8 +51,8 @@ the locally compiled kernel to honor each socket's bind address on all versions.
 
 To use this checkout's `ikernel` on **all** devices, build the local variant
 in its own output directory. Use this build to test both network modes with
-the same implementation of process exit events, file actions during exec and
-IPv4/IPv6 TCP listeners. It reads the Darwin release for the selected phone
+the same implementation of process exit events, file actions during exec, ACL inheritance
+and permission checks, and IPv4/IPv6 TCP listeners. It reads the Darwin release for the selected phone
 firmware (25.6.0 for 23G90, 27.2.0 for 24B156).
 
 ```sh

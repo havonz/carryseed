@@ -209,6 +209,26 @@ world and there is no picture of a room, so what is not a window or an Environme
 Metal's commands go through [reims-vgpu](https://github.com/steelbrain/reims-vgpu) to the Mac's own
 Metal: see [gpu/README.md](../gpu/README.md) and [mac-gpu.md](mac-gpu.md).
 
+## Guest file permissions
+
+The local ikernel stores a Darwin filesec in `user.idroid.acl` on regular files and directories.
+This preserves ordered allow and deny entries alongside guest ownership and mode bits. Extended
+stat and chmod calls and `ATTR_CMN_EXTENDED_SECURITY` share this representation. New files and
+directories inherit entries from their parent. A clone also takes the source ACL when requested
+with `CLONE_ACL`. Renaming keeps the inode's existing ACL.
+
+For ACL checks, `kernel/acl.cpp` resolves local user and group UUIDs using guest credentials and
+the guest's passwd and group files at boot. Undecided rights fall back to guest mode bits.
+Unknown UUIDs round-trip without matching local users. Symlink ACLs and directory services are
+outside this implementation. These checks cover common file operations and provide no sandbox
+or code-signing guarantees.
+
+On older iOS disks, `fwprep job` restores missing directory ACLs once for shared system groups
+that match the class-13 layout observed on 23G90 and 24B156. It requires a matching container
+identifier and a `nobody:nobody` Library with mode 000. The group ID comes from the guest's
+`systemusers` entry. It skips symlinks and data files, preserves existing ACLs and marks the
+migration complete so later permission changes survive a reboot.
+
 ## Guest networking
 
 Darwin interface ioctls, routing sysctls and IOKit expose a Wi-Fi interface `en0`

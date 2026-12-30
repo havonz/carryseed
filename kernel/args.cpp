@@ -66,7 +66,7 @@ constexpr Call kCalls[] = {
     {B_openat_dprotected_np, {path(1)}}, {B_guarded_open_np, {path(0), must_in(1, 8)}},
     {B_guarded_open_dprotected_np, {path(0), must_in(1, 8)}},
     {B_access, {path(0)}}, {B_faccessat, {path(1)}}, {B_chdir, {path(0)}}, {B___pthread_chdir, {path(0)}},
-    {B_mkdir, {path(0)}}, {B_mkdirat, {path(1)}}, {B_mkfifo, {path(0)}}, {B_rmdir, {path(0)}},
+    {B_mkdir, {path(0)}}, {B_mkdir_extended, {path(0)}}, {B_mkdirat, {path(1)}}, {B_mkfifo, {path(0)}}, {B_rmdir, {path(0)}},
     {B_unlink, {path(0)}}, {B_unlinkat, {path(1)}}, {B_link, {path(0), path(1)}}, {B_linkat, {path(1), path(3)}},
     {B_symlink, {path(0), path(1)}}, {B_symlinkat, {path(0), path(2)}},
     {B_rename, {path(0), path(1)}}, {B_renameat, {path(1), path(3)}}, {B_renameatx_np, {path(1), path(3)}},

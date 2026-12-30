@@ -3,6 +3,7 @@
 #include "debuginfo.h"
 #include "proc.h"
 
+#include "acl.h"
 #include "battery.h"
 #include "fileport.h"
 #include "gpu.h"
@@ -1415,6 +1416,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   const char* gpath = reinterpret_cast<const char*>(a[1]);
   if (int e = path::resolve(gpath, true, hpath)) return trap::Sys::fail(e);
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
+  if (int e = acl::check(hpath, -1, acl::kExecute)) return trap::Sys::fail(e);
 
   short flags = 0;
   uint64_t fa = 0, pa = 0;
@@ -1875,6 +1877,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   const char* gpath = reinterpret_cast<const char*>(a[0]);
   if (int e = path::resolve(gpath, true, hpath)) return trap::Sys::fail(e);
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
+  if (int e = acl::check(hpath, -1, acl::kExecute)) return trap::Sys::fail(e);
   if (int e = loader::check_executable(gpath, g_sileo_enabled)) return trap::Sys::fail(e);
   char path_copy[1024];
   snprintf(path_copy, sizeof path_copy, "%s", gpath);
