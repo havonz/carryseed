@@ -22,6 +22,11 @@ everything lives in the repository. How this runs on the Mac (the VM, the GPU, t
   to a child can publish the exit directly once Linux commits the group to
   exit. A handler can still finish asynchronously. Existing observers can
   read the final status after reaping from a bounded history indexed by PID.
+- **Signals to the calling thread.** `pthread_kill(pthread_self(), sig)` directs a
+  supported asynchronous signal to the caller's host thread. Blocked signals stay
+  pending there until unblocked or consumed by `sigwait`. Ignored signals are
+  discarded at posting time. A thread-directed post does not increment a process
+  `EVFILT_SIGNAL` count. Sending to another pthread remains unsupported.
 - **Thread exit.** During `pthread_exit`, a thread still reports its own
   signal mask but stops accepting process signals. The fast syscall path,
   signal-trap returns and temporary masks for `pselect` and `sigsuspend`

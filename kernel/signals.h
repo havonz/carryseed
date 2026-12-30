@@ -148,6 +148,7 @@ int thread_info_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* co
 // sent to the process goes to another thread. The mask it reports does not change.
 void guest_disable_threadsignal(ThreadHost* th);
 void guest_post_sigpipe();
+int guest_signal_self(ThreadHost* th, int dsig, ucontext_t* uc);
 // The calling thread's name (pthread_setname_np), at most 63 bytes kept.
 void thread_set_name(const char* name, size_t len);
 int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count);

@@ -6,4 +6,13 @@ during exit, pending on worker: 0
 during exit, pselect: r=0 errno=0
 after exit, pending on main: 1
 after exit, delivered: 1 on main
+probe: r=0 caught=0
+invalid number: r=22
+self: r=0 count=1 on self=1
+masked twice: r=0/0 count=1 pending=1
+unmasked: count=2 on self=1 pending=0
+self sigwait: r=0 taken=30 count=2
+ignored while masked: r=0 pending=0
+process events for self: 0
+self while retiring: r=3 count=2
 end: reached

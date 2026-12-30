@@ -2217,12 +2217,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_kill: return proc::kill(c, a);
     case B___pthread_kill:
-      // __pthread_kill(thread_port, sig). A thread that sends itself a signal whose default
-      // action ends the process with a core image, and that the guest neither catches, ignores
-      // nor blocks (abort() does so with SIGABRT): the process ends on it, as on XNU, with a
-      // crash report. Anything else is not delivered yet.
-      if (c.th && static_cast<uint32_t>(a[0]) == c.th->thread_port)
-        crashreport::signal_to_self(static_cast<int>(a[1]), c.th->guest_sigmask, c.uc);
+      if (c.th && static_cast<uint32_t>(a[0]) == c.th->thread_port) {
+        int e = guest_signal_self(c.th, static_cast<int>(a[1]), c.uc);
+        return e ? Sys::fail(e) : Sys::ok();
+      }
       ILOG(kMissing, "%s(%llu, %llu)", bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1]);
       return Sys::ok();
 

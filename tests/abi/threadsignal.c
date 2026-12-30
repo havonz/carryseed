@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/event.h>
 #include <sys/select.h>
 #include <unistd.h>
 
@@ -26,6 +27,53 @@ static void on_usr1(int sig) {
   (void)sig;
   caught_on = pthread_self();
   ++caught;
+}
+
+// Keep the main thread eligible throughout. A process-directed send
+// could wake it and lose both the worker's mask and its thread identity.
+static void* self_post(void* arg) {
+  pthread_t self = pthread_self();
+  sigset_t set, pending;
+  sigemptyset(&set);
+  sigaddset(&set, SIGUSR1);
+  int queue = kqueue();
+  struct kevent watch, event;
+  EV_SET(&watch, SIGUSR1, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0, 0, NULL);
+  if (queue < 0 || kevent(queue, &watch, 1, NULL, 0, NULL)) _exit(4);
+  caught = 0;
+  int r = pthread_kill(self, 0);
+  REC("probe", "r=%d caught=%d", r, caught);
+  REC("invalid number", "r=%d", pthread_kill(self, 32));
+  r = pthread_kill(self, SIGUSR1);
+  REC("self", "r=%d count=%d on self=%d", r, caught, caught && pthread_equal(caught_on, self));
+  pthread_sigmask(SIG_BLOCK, &set, NULL);
+  int first = pthread_kill(self, SIGUSR1);
+  int second = pthread_kill(self, SIGUSR1);
+  sigpending(&pending);
+  REC("masked twice", "r=%d/%d count=%d pending=%d", first, second, caught, sigismember(&pending, SIGUSR1));
+  pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+  sigpending(&pending);
+  REC("unmasked", "count=%d on self=%d pending=%d", caught, pthread_equal(caught_on, self),
+      sigismember(&pending, SIGUSR1));
+  pthread_sigmask(SIG_BLOCK, &set, NULL);
+  r = pthread_kill(self, SIGUSR1);
+  sigpending(&pending);
+  int taken = 0;
+  if (sigismember(&pending, SIGUSR1)) sigwait(&set, &taken);
+  REC("self sigwait", "r=%d taken=%d count=%d", r, taken, caught);
+  signal(SIGUSR1, SIG_IGN);
+  r = pthread_kill(self, SIGUSR1);
+  sigpending(&pending);
+  REC("ignored while masked", "r=%d pending=%d", r, sigismember(&pending, SIGUSR1));
+  struct timespec zero = {0};
+  REC("process events for self", "%d", kevent(queue, NULL, 0, &event, 1, &zero));
+  close(queue);
+  signal(SIGUSR1, on_usr1);
+  pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+  __disable_threadsignal(1);
+  r = pthread_kill(self, SIGUSR1);
+  REC("self while retiring", "r=%d count=%d", r, caught);
+  return NULL;
 }
 
 static void wait_for_signal_post(void) {
@@ -119,6 +167,7 @@ int main(void) {
   pthread_sigmask(SIG_UNBLOCK, &usr1, NULL);
   REC("after exit, delivered", "%d on %s", caught,
       caught ? (pthread_equal(caught_on, main_thread) ? "main" : "worker") : "none");
+  if (pthread_create(&w, NULL, self_post, NULL) || pthread_join(w, NULL)) return 1;
   ABI_END();
   return 0;
 }

@@ -8,15 +8,26 @@
 // Darwin keeps TPIDRRO_EL0 independent of the saved general registers.
 // Both cases also run on XNU: a clobbered x18 and an invalid instruction fetch
 // must reach the handler with the original pthread identity.
-static pthread_t expected;
+static _Thread_local pthread_t expected;
 static void caught(int sig) { _exit(pthread_self() == expected ? 0 : 1); }
 
 // Changing a saved general register must not change the pthread to
 // which sigreturn restores control.
-static volatile sig_atomic_t delivered;
+static _Thread_local volatile sig_atomic_t delivered;
 static void returning(int sig, siginfo_t* info, void* context) {
-  delivered = pthread_self() == expected ? 1 : -1;
+  if (pthread_self() == expected) ++delivered;
+  else delivered = -1;
   ((ucontext_t*)context)->uc_mcontext->__ss.__x[18] = 0;
+}
+
+// Each worker must receive its own post even when other threads are
+// eligible. Repeated returns also exercise restoration of the TSD base.
+static void* self_post(void* arg) {
+  expected = pthread_self();
+  for (int i = 1; i <= 8; ++i) {
+    if (pthread_kill(expected, SIGUSR1) || delivered != i || pthread_self() != expected) return arg;
+  }
+  return NULL;
 }
 
 int main(void) {
@@ -46,5 +57,16 @@ int main(void) {
     puts("FAIL TLS after signal return");
     return 1;
   }
+  pthread_t workers[4];
+  for (int i = 0; i < 4; ++i)
+    if (pthread_create(&workers[i], NULL, self_post, &workers[i])) return 1;
+  for (int i = 0; i < 4; ++i) {
+    void* result;
+    if (pthread_join(workers[i], &result) || result) {
+      puts("FAIL thread-directed signal or TLS restoration");
+      return 1;
+    }
+  }
+  if (delivered != 1) return 1;
   puts("PASS sigtls");
 }

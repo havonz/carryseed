@@ -838,6 +838,33 @@ void guest_post_sigpipe() {
   if (target) syscall(SYS_tgkill, pid, target, SIGPIPE);
 }
 
+int guest_signal_self(ThreadHost* th, int dsig, ucontext_t* uc) {
+  if (dsig < 0 || dsig > 31) return d::EINVAL_;
+  if (th->no_signals || exec_stop_requested()) return d::ESRCH_;
+  if (!dsig) return 0;
+  crashreport::signal_to_self(dsig, th->guest_sigmask, uc);
+  // Host faults and ikernel's own signals cannot be forwarded to Linux.
+  if (!is_deliverable_darwin_sig(dsig)) return d::ENOTSUP_;
+  const int lsig = proc::darwin_signal_to_linux(dsig);
+  {
+    SigActHold h;
+    const uint64_t handler = g_guest_actions[dsig].handler;
+    struct sigaction cur{};
+    const bool inherited_ignore = !handler && sigaction(lsig, nullptr, &cur) == 0 && cur.sa_handler == SIG_IGN;
+    // Linux can retain an ignored signal on a blocked thread.
+    if (sigwait::ignores(dsig, handler, inherited_ignore)) return 0;
+  }
+  // Keep blocked posts on the sender for sigpending and sigwait. SI_QUEUE
+  // distinguishes them from process SIGPIPE, which also uses a specific
+  // host thread but must still notify EVFILT_SIGNAL.
+  siginfo_t post{};
+  post.si_signo = lsig;
+  post.si_code = SI_QUEUE;
+  post.si_pid = getpid();
+  post.si_uid = getuid();
+  return syscall(SYS_rt_tgsigqueueinfo, post.si_pid, gettid(), lsig, &post) == 0 ? 0 : d::err(errno);
+}
+
 void guest_disable_threadsignal(ThreadHost* th) {
   if (!th) return;
   __atomic_store_n(&th->no_signals, 1, __ATOMIC_RELEASE);
@@ -2011,7 +2038,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   }
   if (int dsig = deliverable_linux_to_darwin(sig)) {
     if (g_sig_watched.load(std::memory_order_relaxed) & (1u << (dsig - 1))) {
-      note_signal_posted(dsig);
+      if (!si || si->si_code != SI_QUEUE || si->si_pid != getpid()) note_signal_posted(dsig);
       // Ignored by the guest (it reached here only to be counted).
       if (dsig != 20 && g_guest_actions[dsig].handler == 1) return;
     }
