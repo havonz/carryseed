@@ -15,6 +15,13 @@ everything lives in the repository. How this runs on the Mac (the VM, the GPU, t
 - **Each iOS process is a Linux process**, created by `fork`. The kernel state shared across
   processes (ports, messages, the process table, IOSurfaces, memory entries) lives in a
   single shared memory arena.
+- **Orphaned processes.** Guest PID 1 is a Linux child subreaper. It collects
+  adopted processes and releases their Mach rights even when the original
+  parent died first. Direct children stay waitable. Linux pidfds wake the
+  process watcher even on a fatal signal. A parent sending a fatal signal
+  to a child can publish the exit directly once Linux commits the group to
+  exit. A handler can still finish asynchronously. Existing observers can
+  read the final status after reaping from a bounded history indexed by PID.
 - **Replacing a process image.** `execve` and `POSIX_SPAWN_SETEXEC` stop new guest
   thread creation and wait for all guest threads except the caller to retire. A
   private host signal interrupts waiting threads. A thread in a kernel operation

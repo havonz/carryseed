@@ -11,6 +11,9 @@
 namespace idroid::kevent {
 
 trap::Sys kqueue_create();
+// Called by the process watcher with the current host PID in each child slot.
+void watch_children(const int* hosts);
+void process_exited(int32_t pid);
 // Is `fd` one of this process's kqueues (an eventfd on the host, as other descriptors can be)?
 bool is_kqueue_fd(int fd);
 // Guest file status shared by aliases. Returns -1 for non-queues.

@@ -28,7 +28,7 @@ std::atomic<uint32_t>* events_word();
 // for every process (the arena).
 int32_t will_shutdown();
 void set_will_shutdown(int32_t v);
-bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, int32_t* status);
+bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, int32_t* status, bool watching = false);
 
 // Replaces this process's guest image with `path` and enters it (dyld). The strings are
 // copied before the old image goes. Used by the first process, posix_spawn's child and

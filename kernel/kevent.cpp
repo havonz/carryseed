@@ -27,6 +27,8 @@
 #include "lock.h"
 #include "log.h"
 #include "proc.h"
+#include "pidfd.h"
+#include "fileport.h"
 #include "shm.h"
 #include "signals.h"
 #include "threads.h"
@@ -499,6 +501,12 @@ void unwatch_edge(Knote& k) {
 
 // Ordinary registration data is a nonnegative fd. Edge registrations set bit 63.
 constexpr uint64_t kNetworkEvent = 1ull << 62;
+constexpr uint64_t kChildEvent = 1ull << 61;
+struct ChildWatch {
+  int host = 0;
+  std::atomic<int> fd{-1};
+};
+ChildWatch g_children[proc::kMaxProcs];
 
 void* epoll_main(void*) {
   epoll_event evs[64];
@@ -507,6 +515,12 @@ void* epoll_main(void*) {
     if (n < 0) continue;
     KevHold h;
     for (int i = 0; i < n; ++i) {
+      if (evs[i].data.u64 == kChildEvent) {
+        // The process watcher owns waitid. A pidfd is also readable after
+        // SIGKILL, where the guest never got to send an exit notification.
+        shm::wake_all(proc::events_word());
+        continue;
+      }
       if (evs[i].data.u64 == kNetworkEvent) {
         // The registration path takes the network lock before the kevent lock.
         temp_unlock();
@@ -712,11 +726,11 @@ constexpr uint32_t NOTE_EXIT = 0x80000000u, NOTE_FORK = 0x40000000u, NOTE_EXEC =
 // happened. Called with g_lock held.
 void proc_check(int i) {
   Knote& k = g_knotes[i];
-  uint32_t execs, forks;
+  uint32_t execs = k.p_execs, forks = k.p_forks;
   bool exited;
   int32_t status;
   uint32_t notes = 0;
-  if (!proc::event_state(static_cast<int32_t>(k.kev.ident), &execs, &forks, &exited, &status)) {
+  if (!proc::event_state(static_cast<int32_t>(k.kev.ident), &execs, &forks, &exited, &status, true)) {
     exited = true;  // reaped meanwhile
     status = k.p_status;
   }
@@ -1733,6 +1747,42 @@ int apply_workloop(int kq, const Kev& c) {
 
 }  // namespace
 
+void process_exited(int32_t pid) {
+  KevHold h;
+  for (int i = 0; i < g_knote_end; ++i) {
+    const auto& k = g_knotes[i];
+    if (k.used && k.kev.filter == EVFILT_PROC && static_cast<int32_t>(k.kev.ident) == pid) proc_check(i);
+  }
+}
+
+void watch_children(const int* hosts) {
+  // Only proc_main updates these watches. The periodic scan still covers
+  // older hosts and descriptor pressure. A new pidfd reports an already dead
+  // child too, so exiting between fork and registration cannot lose an edge.
+  for (int i = 0; i < proc::kMaxProcs; ++i) {
+    auto& child = g_children[i];
+    if (child.host == hosts[i]) continue;
+    const int previous = child.fd.exchange(-1);
+    if (previous >= 0) close(previous);
+    child.host = 0;
+    if (!hosts[i]) continue;
+    int raw = pidfd::open(hosts[i]);
+    if (raw < 0) continue;
+    int fd = fcntl(raw, F_DUPFD_CLOEXEC, fileport::kPrivate);
+    close(raw);
+    if (fd < 0) continue;
+    epoll_event event{};
+    event.events = EPOLLIN | EPOLLONESHOT;
+    event.data.u64 = kChildEvent;
+    if (epoll_ctl(g_epoll, EPOLL_CTL_ADD, fd, &event) < 0) {
+      close(fd);
+      continue;
+    }
+    child.fd.store(fd);
+    child.host = hosts[i];
+  }
+}
+
 int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
                      uint64_t data_buf, uint64_t data_size, uint64_t* data_left, bool returning,
                      uint32_t thread) {
@@ -2027,10 +2077,22 @@ void reset_after_fork() {
   if (g_epoll >= 0) close(g_epoll);
   g_epoll = -1;
   g_threads_started = false;
+  for (auto& child : g_children) {
+    const int fd = child.fd.exchange(-1);
+    if (fd >= 0) close(fd);
+    child.host = 0;
+  }
   clear_queues();
 }
 
-bool backend_fd(int fd) { return fd >= 0 && (fd == g_epoll || fd == g_inotify); }
+bool backend_fd(int fd) {
+  if (fd < 0) return false;
+  if (fd == g_epoll || fd == g_inotify) return true;
+  if (fd >= fileport::kPrivate)
+    for (auto& child : g_children)
+      if (child.fd.load() == fd) return true;
+  return false;
+}
 
 void reset_after_exec() {
   // Unlike a fork, exec keeps the host watchers. Drop old IPC, epoll and

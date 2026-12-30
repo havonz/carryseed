@@ -6,10 +6,18 @@
 # Needs scripts/build.sh and scripts/build-guest.sh to have run.
 #   scripts/test-guest.sh [test...]
 cd "$(dirname "$0")/.." || exit 1
-TESTS="${*:-foundation installtxn spawn spawncred setid dyldinfo cloexec exec_threads ttyname machexc fork xpcreply xpcburst manyports portsets surfacetiles bigdir volattr pwritev setattrlist clone mementry entryprot mainpanel panelpower workloops workloop_sync bootfixes fileport killed exitquiet mincore sigwait persona settid isa portchurn devid workgroup remapshare vmcopy sendonce machnotify rwlock condtarget mutexhandoff semshare surfaceport network kqclear kqaliases sigsource hidmotion timebase itimer torch quickactions csreplace once loopdgram applegf}"
+TESTS="${*:-foundation installtxn spawn spawncred setid dyldinfo cloexec exec_threads ttyname machexc fork xpcreply xpcburst manyports portsets surfacetiles bigdir volattr pwritev setattrlist clone mementry entryprot mainpanel panelpower workloops workloop_sync bootfixes fileport killed orphan exitquiet mincore sigwait persona settid isa portchurn devid workgroup remapshare vmcopy sendonce machnotify rwlock condtarget mutexhandoff semshare surfaceport network kqclear kqaliases sigsource hidmotion timebase itimer torch quickactions csreplace once loopdgram applegf}"
 failed=0
 for t in $TESTS; do
-  out=$(scripts/run.sh /usr/local/bin/$t 2>&1 || true)
+  if [ "$t" = orphan ]; then
+    # dyld redirects PID 1's stdout to /dev/null. Use the test's exit status.
+    if out=$(scripts/run.sh --pid 1 /usr/local/bin/orphan 2>&1); then
+      echo "ok      $t"
+      continue
+    fi
+  else
+    out=$(scripts/run.sh /usr/local/bin/$t 2>&1 || true)
+  fi
   if printf '%s\n' "$out" | grep -q '^done$'; then
     echo "ok      $t"
   else
