@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
@@ -62,6 +63,36 @@ static void default_action_quiet(void) {
   close(p[0]);
   fcntl(p[1], F_SETNOSIGPIPE, 1);
   write(p[1], "x", 1);
+}
+
+static void* blocked_sender(void* arg) {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &set, NULL);
+  send(*(int*)arg, "x", 1, 0);
+  return NULL;
+}
+
+static void default_send(void) {
+  int pair[2];
+  signal(SIGPIPE, SIG_DFL);
+  socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+  close(pair[1]);
+  send(pair[0], "x", 1, 0);
+}
+
+enum operation { plain, to, message };
+
+static void send_broken(const char* key, int fd, enum operation op, int flags) {
+  struct iovec vec = {(void*)"x", 1};
+  struct msghdr msg = {.msg_iov = &vec, .msg_iovlen = 1};
+  int before = signals;
+  errno = 0;
+  ssize_t n = op == message ? sendmsg(fd, &msg, flags) :
+              op == to ? sendto(fd, "x", 1, flags, NULL, 0) : send(fd, "x", 1, flags);
+  int e = n < 0 ? errno : 0;
+  REC(key, "%zd errno %d, signals %d", n, e, signals - before);
 }
 
 int main(void) {
@@ -143,18 +174,82 @@ int main(void) {
   REC("the flag set", "option %d, flag %d", option(s[0]), fcntl(s[0], F_GETNOSIGPIPE));
   close(s[1]);
   put("write to a quiet socket whose peer is gone", s[0]);
+  send_broken("send with the file flag", s[0], plain, 0);
   int t[2];
   socketpair(AF_UNIX, SOCK_STREAM, 0, t);
   setsockopt(t[0], SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
   close(t[1]);
   put("write with the option", t[0]);
+  send_broken("sendto with the option", t[0], to, 0);
+  int alias = dup(t[0]);
+  send_broken("sendmsg through a quiet duplicate", alias, message, 0);
+  close(alias);
   int u[2];
   socketpair(AF_UNIX, SOCK_STREAM, 0, u);
   close(u[1]);
   put("write without it", u[0]);
-  int before_send = signals;
-  n = send(u[0], "x", 1, 0);
-  REC("send without it", "%zd, signals %d", n, signals - before_send);
+  send_broken("send without it", u[0], plain, 0);
+  send_broken("send with MSG_NOSIGNAL", u[0], plain, MSG_NOSIGNAL);
+  send_broken("sendto after a quiet call", u[0], to, 0);
+  send_broken("sendmsg with MSG_NOSIGNAL", u[0], message, MSG_NOSIGNAL);
+  send_broken("sendmsg without it", u[0], message, 0);
+  sigprocmask(SIG_BLOCK, &set, NULL);
+  send_broken("send while blocked", u[0], plain, 0);
+  send_broken("quiet send with one waiting", u[0], plain, MSG_NOSIGNAL);
+  sigpending(&waiting);
+  before = signals;
+  sigprocmask(SIG_UNBLOCK, &set, NULL);
+  REC("pending send signal", "pending %d, delivered %d", sigismember(&waiting, SIGPIPE), signals - before);
+  signal(SIGPIPE, SIG_IGN);
+  send_broken("send while ignored", u[0], plain, 0);
+  signal(SIGPIPE, on_pipe);
+  abi_child("send with default action", default_send);
+
+  // The sender masks SIGPIPE and exits before unblocking it. A
+  // thread-directed signal would be lost when the worker goes away.
+  before = signals;
+  pthread_t worker;
+  if (pthread_create(&worker, NULL, blocked_sender, &u[0]) == 0) pthread_join(worker, NULL);
+  REC("send from a masked worker", "signals %d", signals - before);
+  pthread_sigmask(SIG_BLOCK, &set, NULL);
+  if (pthread_create(&worker, NULL, blocked_sender, &u[0]) == 0) pthread_join(worker, NULL);
+  sigpending(&waiting);
+  before = signals;
+  pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+  REC("send with both threads masked", "pending %d, delivered %d", sigismember(&waiting, SIGPIPE), signals - before);
+  r = setsockopt(u[0], SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+  int late_error = r ? errno : 0;
+  REC("set after peer close", "r=%d errno=%d option=%d", r, late_error, option(u[0]));
+  send_broken("send after late set", u[0], plain, 0);
+
+  // No connection has ever existed. A broken stream and a fresh one
+  // can have the same host errno, but only the former signals on XNU.
+  int fresh = socket(AF_INET, SOCK_STREAM, 0);
+  send_broken("send before connect", fresh, plain, 0);
+  close(fresh);
+
+  int half[2];
+  socketpair(AF_UNIX, SOCK_STREAM, 0, half);
+  int writer_alias = dup(half[0]);
+  shutdown(half[1], SHUT_RD);
+  send_broken("peer shut down read", writer_alias, plain, 0);
+  shutdown(half[0], SHUT_WR);
+  send_broken("local write shutdown through dup", writer_alias, message, 0);
+  close(writer_alias);
+  close(half[0]);
+  close(half[1]);
+
+  // A full shutdown on a still-open peer has different send semantics
+  // from its last close. Reuse its descriptor to check the association.
+  socketpair(AF_UNIX, SOCK_STREAM, 0, half);
+  int peer_alias = dup(half[1]);
+  shutdown(half[1], SHUT_RDWR);
+  close(half[1]);
+  send_broken("peer shut down with one duplicate", half[0], to, 0);
+  dup2(null, peer_alias);
+  send_broken("peer gone after dup2", half[0], plain, 0);
+  close(peer_alias);
+  close(half[0]);
 
   struct sockaddr_un a = {.sun_family = AF_UNIX};
   snprintf(a.sun_path, sizeof a.sun_path, "%s/s", dir);

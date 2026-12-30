@@ -261,6 +261,11 @@ sockets and network:
 - NAT confines guest TCP listeners to loopback. In [bridged mode](vm.md#bridged-networking),
   ikernel respects the socket's bind address. This includes iOS services started
   by launchd. Carryseed binds its own management links to loopback separately.
+- Guest `send`, `sendto` and `sendmsg` post `SIGPIPE` on a broken connection
+  unless `SO_NOSIGPIPE`, `F_SETNOSIGPIPE` or the call's `MSG_NOSIGNAL` suppresses
+  it. The guest posts the signal only after the final send result. The Linux
+  calls and internal links retain their own suppression. The `nosigpipe` ABI
+  test covers signal masks, duplicates, shutdown and close.
 - A UDP socket bound to `127.0.0.1` at a port below 1024 is a local datagram socket in the boot's shared memory directory (`udp<port>`, beside
   the root or under `--scratch`), so nothing outside the system reaches it, as nothing
   outside an iPhone reaches its `127.0.0.1`. A UDP socket that sends or connects to such a

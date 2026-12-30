@@ -7,7 +7,7 @@
 
 // Flags kept on the Linux open file description follow dup, fork and fileports.
 namespace idroid::socket_flags {
-enum : int { NoPipe = 1, GuestDualStack = 2, PendingReuse = 4 };
+enum : int { NoPipe = 1, GuestDualStack = 2, PendingReuse = 4, Unconnected = 8, WriteShut = 16 };
 int get(int fd);
 int update(int fd, int mask, bool on);
 }

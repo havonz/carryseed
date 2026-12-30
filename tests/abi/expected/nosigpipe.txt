@@ -25,8 +25,29 @@ a new socket's option: 0
 the option set: option 1, flag 1
 the flag set: option 1, flag 1
 write to a quiet socket whose peer is gone: -1 errno 32, signals 0
+send with the file flag: -1 errno 32, signals 0
 write with the option: -1 errno 32, signals 0
+sendto with the option: -1 errno 32, signals 0
+sendmsg through a quiet duplicate: -1 errno 32, signals 0
 write without it: -1 errno 32, signals 1
-send without it: -1, signals 1
+send without it: -1 errno 32, signals 1
+send with MSG_NOSIGNAL: -1 errno 32, signals 0
+sendto after a quiet call: -1 errno 32, signals 1
+sendmsg with MSG_NOSIGNAL: -1 errno 32, signals 0
+sendmsg without it: -1 errno 32, signals 1
+send while blocked: -1 errno 32, signals 0
+quiet send with one waiting: -1 errno 32, signals 0
+pending send signal: pending 1, delivered 1
+send while ignored: -1 errno 32, signals 0
+send with default action: signal 13
+send from a masked worker: signals 1
+send with both threads masked: pending 1, delivered 1
+set after peer close: r=-1 errno=22 option=0
+send after late set: -1 errno 32, signals 1
+send before connect: -1 errno 57, signals 0
+peer shut down read: 1 errno 0, signals 0
+local write shutdown through dup: -1 errno 32, signals 1
+peer shut down with one duplicate: 1 errno 0, signals 0
+peer gone after dup2: -1 errno 32, signals 1
 accepted by a listener with the option: 0 option 1, flag 1
 end: reached

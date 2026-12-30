@@ -9,6 +9,7 @@
 #include <atomic>
 
 #include "shm.h"
+#include "trap.h"
 
 namespace idroid::socket_flags {
 static shm::Lock* lock;
@@ -56,6 +57,12 @@ int get(int fd) {
 }
 
 int set(int fd, bool on) {
+  // A closed stream rejects both spellings of this option, but a
+  // pipe with no reader must still accept F_SETNOSIGPIPE.
+  if (trap::net_stream_disconnected(fd)) {
+    errno = EINVAL;
+    return -1;
+  }
   if (on && g_used) g_used->store(1, std::memory_order_release);
   return socket_flags::update(fd, socket_flags::NoPipe, on);
 }

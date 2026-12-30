@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <net/if.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
@@ -27,6 +28,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "commpage.h"
@@ -41,6 +43,7 @@
 #include "nosigpipe.h"
 #include "path.h"
 #include "shm.h"
+#include "signals.h"
 #include "trap.h"
 #include "vm.h"
 #include "wifi.h"
@@ -110,6 +113,18 @@ std::mutex g_ctl_lock;
 std::vector<CtlSocket> g_ctl_sockets;
 std::atomic<bool> g_has_nstat{false};
 
+// Linux reports HUP for both a peer shutdown and a close. Keep weak
+// references only to guest stream pairs, under the socket table's fork
+// lock. A cookie prevents a recycled descriptor from naming a new peer.
+struct PairEnd { uint64_t cookie, peer; };
+std::unordered_map<int, PairEnd> g_pair_ends;
+
+uint64_t socket_cookie(int fd) {
+  uint64_t cookie = 0;
+  socklen_t size = sizeof cookie;
+  return getsockopt(fd, SOL_SOCKET, SO_COOKIE, &cookie, &size) ? 0 : cookie;
+}
+
 void set_inert_ctl(int fd, bool v) {
   if (fd < 0 || fd >= kInertBits) return;
   uint64_t bit = 1ull << (fd & 63);
@@ -152,6 +167,7 @@ void ctl_connect(int fd, uint32_t ctl_id) {
 
 void ctl_close(int fd) {
   std::lock_guard<std::mutex> lock(g_ctl_lock);
+  g_pair_ends.erase(fd);
   for (size_t i = 0; i < g_ctl_sockets.size(); ++i) {
     if (g_ctl_sockets[i].fd == fd) {
       if (g_ctl_sockets[i].peer >= 0) close(g_ctl_sockets[i].peer);
@@ -575,12 +591,6 @@ bool local_dgram(int fd) {
   return getsockopt(fd, SOL_SOCKET, SO_TYPE, &v, &n) == 0 && v == SOCK_DGRAM;
 }
 
-// A send's result: a full local datagram receiver is ENOBUFS (local_dgram()).
-Sys sent(bool dgram, long r) {
-  if (r < 0 && errno == EAGAIN && dgram) return Sys::fail(d::err(ENOBUFS));
-  return host(r);
-}
-
 bool fill_random(uint8_t* dst, size_t n) {
   uint8_t tmp[16];
   if (n > sizeof tmp) return false;
@@ -960,11 +970,34 @@ int lo_route(int fd, Address& dst, bool binding, bool* done) {
 bool lo_routed(const Address& dst) { return dst.storage.ss_family == AF_UNIX && dst.dir < 0 && lo_port(
     reinterpret_cast<const sockaddr_un&>(dst.storage).sun_path, sizeof(sockaddr_un) - offsetof(sockaddr_un, sun_path)) >= 0; }
 
-// A send to a private port: a port with no server (no name, or a name left behind) drops the
-// datagram, as UDP does on a port nobody has.
-Sys lo_sent(const Address& dst, bool dgram, long r, size_t size) {
-  if (r < 0 && (errno == ENOENT || errno == ECONNREFUSED) && lo_routed(dst)) return Sys::ok(size);
-  return sent(dgram, r);
+// Keep MSG_NOSIGNAL on the Linux calls. Only the final result of a guest
+// send can post SIGPIPE, never a retry or an internal transport write.
+Sys guest_send_result(int fd, uint32_t flags, const Address& dst, bool dgram, long r, size_t size) {
+  if (r >= 0) return Sys::ok(r);
+  const int error = errno;
+  // A private UDP port without a server drops the datagram.
+  if ((error == ENOENT || error == ECONNREFUSED) && lo_routed(dst)) return Sys::ok(size);
+  if (error == EAGAIN && dgram) return Sys::fail(d::err(ENOBUFS));
+  if (error != EPIPE || is_inert_ctl(fd)) return Sys::fail(d::err(error));
+
+  // Linux also uses EPIPE for a stream that has never connected. Darwin
+  // reports ENOTCONN there. A dup or fork must see the same socket state.
+  const int state = socket_flags::get(fd);
+  if (state >= 0 && (state & socket_flags::Unconnected)) return Sys::fail(d::err(ENOTCONN));
+  // A Unix stream peer that shut down only its reader can still reply.
+  // XNU accepts the bytes, which that reader discards. Linux gives EPIPE
+  // for both this case and a local SHUT_WR, so remember the latter on dup.
+  if (state >= 0 && !(state & socket_flags::WriteShut)) {
+    int domain = 0, type = 0;
+    socklen_t len = sizeof(int);
+    if (!getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) && domain == AF_UNIX &&
+        !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) && type == SOCK_STREAM &&
+        !net_stream_disconnected(fd)) return Sys::ok(size);
+  }
+  constexpr uint32_t kMsgNoSignal = 0x80000;  // Darwin sys/socket.h
+  if (state >= 0 && !(state & socket_flags::NoPipe) && !(flags & kMsgNoSignal))
+    guest_post_sigpipe();
+  return Sys::fail(d::EPIPE_);
 }
 
 // A connect to a private port: a port with no server is refused at once (Darwin's UDP
@@ -1057,7 +1090,8 @@ uint32_t control_to_guest(msghdr& msg, uint8_t* dst, uint32_t room, bool* trunca
 
 // Darwin's msghdr has 32-bit vector and control lengths. The iovec array
 // itself has the native arm64 layout.
-Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
+Sys socket_message(int fd, uint64_t addr, uint32_t guest_flags, bool receive) {
+  const int flags = message_flags(guest_flags);
   struct Header {
     uint64_t name;
     uint32_t name_len;
@@ -1119,7 +1153,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     for (int32_t i = 0; i < h.count; ++i) size += h.iov[i].iov_len;
     long r = sendmsg(fd, &msg, sflags);
     if (r < 0 && !h.name && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, sflags);
-    return lo_sent(peer, dgram, r, size);
+    return guest_send_result(fd, guest_flags, peer, dgram, r, size);
   }
   uint32_t control_room = h.control ? h.control_len : 0;
   if (control_room) {
@@ -1160,7 +1194,10 @@ Sys open_socket(int domain, int type, int protocol) {
       return Sys::fail(d::EPROTONOSUPPORT_);
     int fd = socket(domain == 2 ? AF_INET : AF_INET6, type, protocol);
     if (fd >= 0) set_inert_ctl(fd, false);
-    if (fd >= 0 && type == SOCK_STREAM) kevent::socket_waiting(fd);
+    if (fd >= 0 && type == SOCK_STREAM) {
+      socket_flags::update(fd, socket_flags::Unconnected, true);
+      kevent::socket_waiting(fd);
+    }
     return host(fd);
   }
   // Local sockets: their addresses are paths under the root (Address).
@@ -1170,7 +1207,10 @@ Sys open_socket(int domain, int type, int protocol) {
     if (protocol) return Sys::fail(d::EPROTONOSUPPORT_);
     int fd = socket(AF_UNIX, type, 0);
     if (fd >= 0) set_inert_ctl(fd, false);
-    if (fd >= 0 && type != SOCK_DGRAM) kevent::socket_waiting(fd);
+    if (fd >= 0 && type != SOCK_DGRAM) {
+      socket_flags::update(fd, socket_flags::Unconnected, true);
+      kevent::socket_waiting(fd);
+    }
     return host(fd);
   }
   if (domain == 17) return open_route_socket(type);  // Darwin PF_ROUTE
@@ -1286,7 +1326,8 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
   // Darwin's new socket has the listener's O_NONBLOCK; Linux's starts without.
   int flags = fcntl(fd, F_GETFL);
   if (flags >= 0 && (flags & O_NONBLOCK)) fcntl(conn, F_SETFL, fcntl(conn, F_GETFL) | O_NONBLOCK);
-  if (nosigpipe::get(fd) == 1) nosigpipe::set(conn, true);  // as SO_NOSIGPIPE of the listener's
+  // The option is inherited even if the peer has closed before accept.
+  if (nosigpipe::get(fd) == 1) socket_flags::update(conn, socket_flags::NoPipe, true);
   // XNU leaves V6ONLY on the listener, even when the caller explicitly set it.
   if (peer.storage.ss_family == AF_INET6)
     socket_flags::update(conn, socket_flags::GuestDualStack, true);
@@ -1296,8 +1337,12 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
 
 Sys connect_socket(int fd, Address& dst) {
   Sys result = host(connect(fd, dst.ptr(), dst.len));
-  if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
-  else kevent::socket_ready(fd);
+  if (!result.err || result.err == d::EINPROGRESS_) {
+    socket_flags::update(fd, socket_flags::Unconnected, false);
+    kevent::socket_connecting(fd);
+  } else {
+    kevent::socket_ready(fd);
+  }
   return result;
 }
 
@@ -1435,7 +1480,7 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case 0x1007: opt = SO_ERROR; break;
       case 0x1008: opt = SO_TYPE; break;
       case 0x1022:
-        // The file's flag (F_SETNOSIGPIPE), for write(): a send never raises SIGPIPE here.
+        // SO_NOSIGPIPE and F_SETNOSIGPIPE share one flag for writes and sends.
         if (!get) {
           if (a[4] < sizeof(int)) return Sys::fail(d::EINVAL_);
           if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
@@ -2410,6 +2455,26 @@ Sys net_ctl_write(int fd, const void* buf, size_t len) {
   return Sys::fail(d::EBADF_);
 }
 
+bool net_stream_disconnected(int fd) {
+  pollfd event{fd, 0, 0};
+  int rc;
+  do { rc = poll(&event, 1, 0); } while (rc < 0 && errno == EINTR);
+  if (rc <= 0 || !(event.revents & POLLHUP)) return false;
+  int type = 0;
+  socklen_t size = sizeof type;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) || type != SOCK_STREAM) return false;
+  int state = socket_flags::get(fd);
+  if (state & socket_flags::Unconnected) return false;  // fresh streams report HUP too
+  if (state & socket_flags::WriteShut) return true;
+  std::lock_guard<std::mutex> lock(g_ctl_lock);
+  if (g_pair_ends.empty()) return true;
+  const uint64_t cookie = socket_cookie(fd);
+  for (const auto& [peer_fd, end] : g_pair_ends) {
+    if (end.peer == cookie && socket_cookie(peer_fd) == end.cookie) return false;
+  }
+  return true;
+}
+
 void net_fd_closed(int fd) {
   set_inert_ctl(fd, false);
   ctl_close(fd);
@@ -2432,7 +2497,14 @@ void net_fd_closed(int fd) {
 }
 
 void necp_duplicated(int from, int to, bool clofork, bool fileport) {
-  if (!g_has_necp || from == to) return;
+  if (from == to) return;
+  {
+    std::lock_guard<std::mutex> lock(g_ctl_lock);
+    auto it = g_pair_ends.find(from);
+    if (it != g_pair_ends.end() && socket_cookie(to) == it->second.cookie)
+      g_pair_ends.insert_or_assign(to, it->second);
+  }
+  if (!g_has_necp) return;
   std::lock_guard<std::mutex> lock(g_necp_lock);
   if (auto* desc = necp_descriptor(from)) desc->fds.push_back({to, clofork, fileport});
 }
@@ -2558,6 +2630,14 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       if (!out->err) {
         set_inert_ctl(pair[0], false);
         set_inert_ctl(pair[1], false);
+        if (domain == AF_UNIX && a[1] == SOCK_STREAM) {
+          uint64_t a0 = socket_cookie(pair[0]), a1 = socket_cookie(pair[1]);
+          if (a0 && a1) {
+            std::lock_guard<std::mutex> lock(g_ctl_lock);
+            g_pair_ends[pair[0]] = {a0, a1};
+            g_pair_ends[pair[1]] = {a1, a0};
+          }
+        }
         memcpy(gp<void>(a[3]), pair, sizeof pair);
       }
       return true;
@@ -2670,7 +2750,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       };
       long r = e ? -1 : send();
       if (!e && r < 0 && !a[4] && net_lo_reconnect(fd)) r = send();
-      *out = e ? Sys::fail(e) : lo_sent(addr, dgram, r, a[2]);
+      *out = e ? Sys::fail(e) : guest_send_result(fd, a[3], addr, dgram, r, a[2]);
       return true;
     }
     case B_sendmsg: case B_sendmsg_nocancel: case B_recvmsg: case B_recvmsg_nocancel: {
@@ -2679,7 +2759,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(d::EPERM_);
         return true;
       }
-      *out = socket_message(fd, a[1], message_flags(a[2]), recv);
+      *out = socket_message(fd, a[1], a[2], recv);
       return true;
     }
     case B_listen:
@@ -2687,7 +2767,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       if (!out->err) kevent::socket_ready(fd);
       return true;
     case B_accept: case B_accept_nocancel: *out = accept_socket(fd, a[1], a[2]); return true;
-    case B_shutdown: *out = host(shutdown(fd, a[1])); return true;
+    case B_shutdown:
+      *out = host(shutdown(fd, a[1]));
+      if (!out->err && (a[1] == SHUT_WR || a[1] == SHUT_RDWR))
+        socket_flags::update(fd, socket_flags::WriteShut, true);
+      return true;
     case B_getsockopt: case B_setsockopt:
       *out = socket_option(fd, a, n == B_getsockopt);
       return true;

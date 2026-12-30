@@ -5,7 +5,6 @@
 # A line is for a difference that has a reason, not for one still to be fixed: the list is
 # checked both ways (scripts/abi-compare.py), so a line whose record is XNU's again fails.
 
-nosigpipe | send without it | -1, signals 0 | a send goes to the host with MSG_NOSIGNAL and never raises SIGPIPE: it answers EPIPE, as with SO_NOSIGPIPE
 vmcopy_eof | read the copy past the end | exit 0 | the copy is of bytes into the destination's own memory, not of the file's object: past the file's end the source reads as zeroes for it, and nothing is left to fault on
 vmcopy_eof | write the copy past the end | exit 0 | as above
 semaphore | destroy again | kr=15 | a request to one of the kernel's own objects carries its port names as they are (kernel/mig.cpp parse): a name that is no right is not refused by the send, the call itself answers it

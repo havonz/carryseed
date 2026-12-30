@@ -31,6 +31,7 @@
 #include "../../kernel/identity.h"
 #include "../../kernel/path.h"
 #include "../../kernel/proc.h"
+#include "../../kernel/signals.h"
 #include "../../kernel/trap.h"
 #include "../../kernel/vm.h"
 
@@ -39,6 +40,7 @@ static bool route_up;
 static int route_source = -1;
 
 namespace idroid {
+void guest_post_sigpipe() {}
 int create_host_thread(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*, bool) { return 0; }
 char g_exe_path[1024] = "/data/local/tmp/idroid/socktest";
 uint32_t g_log_mask = 0;

@@ -801,6 +801,32 @@ void host_thread_times(int tid, uint64_t* user_us, uint64_t* sys_us, char* state
 
 }  // namespace
 
+// A failed Darwin socket send posts to the process. In particular, when
+// the sending thread blocks SIGPIPE, another guest thread may take it.
+// Keep the selected block alive through tgkill, and never target a helper.
+void guest_post_sigpipe() {
+  RetiredHold hold;
+  const pid_t pid = getpid();
+  int eligible = 0, pending = 0;
+  for (auto& slot : g_live) {
+    ThreadHost* th = slot.load(std::memory_order_acquire);
+    if (!th || __atomic_load_n(&th->no_signals, __ATOMIC_ACQUIRE) || load(&th->exec_stop)) continue;
+    const int tid = th->host_tid;
+    // A fork from a worker can leave the main thread in a later slot.
+    // Prefer that thread when eligible, and keep the signal pending there
+    // when all threads block it, even if the sending worker exits.
+    const uint32_t mask = __atomic_load_n(&th->guest_sigmask, __ATOMIC_ACQUIRE);
+    if (mask & (1u << (SIGPIPE - 1))) {
+      if (!pending || tid == pid) pending = tid;
+    } else {
+      if (!eligible || tid == pid) eligible = tid;
+      if (tid == pid) break;
+    }
+  }
+  const int target = eligible ? eligible : pending;
+  if (target) syscall(SYS_tgkill, pid, target, SIGPIPE);
+}
+
 void guest_disable_threadsignal(ThreadHost* th) {
   if (!th) return;
   th->no_signals = 1;

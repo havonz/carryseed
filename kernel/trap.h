@@ -67,6 +67,7 @@ void necp_route_tick();
 void necp_duplicated(int from, int to, bool clofork = false, bool fileport = false);
 int necp_clofork(int fd, int flags = -1);
 void net_fd_closed(int fd);
+bool net_stream_disconnected(int fd);
 void necp_before_fork();
 void necp_after_fork();
 enum class NecpReset { Fork, Spawn, Exec };
