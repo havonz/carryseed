@@ -1459,9 +1459,23 @@ static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, ui
   return result;
 }
 
+// Darwin positioned writes ignore O_APPEND. Linux 6.12 in the VM supports
+// RWF_NOAPPEND (linux/fs.h), which leaves the shared file description alone.
+ssize_t positioned_writev(int fd, const iovec* vec, int count, off_t offset) {
+  // pwritev2 treats -1 as a request to use and update the file position.
+  if (offset < 0) return pwritev(fd, vec, count, offset);
+  constexpr int no_append = 0x20;
+  return syscall(SYS_pwritev2, fd, vec, count, offset, 0, no_append);
+}
+
+ssize_t positioned_write(int fd, void* buf, size_t len, off_t offset) {
+  const iovec vec{buf, len};
+  return positioned_writev(fd, &vec, 1, offset);
+}
+
 Sys positioned_io(int fd, bool writing, uint64_t buf, size_t len, int64_t offset, bool streams) {
   void* p = gp<void>(buf);
-  ssize_t r = writing ? pwrite(fd, p, len, offset) : pread(fd, p, len, offset);
+  ssize_t r = writing ? positioned_write(fd, p, len, offset) : pread(fd, p, len, offset);
   bool stream = streams && r < 0 && errno == ESPIPE;
   if (stream) r = writing ? write(fd, p, len) : read(fd, p, len);
   if (!writing && r < 0 && errno == EFAULT && memobj::prepare_write(buf, len))
@@ -1598,7 +1612,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_preadv: case B_preadv_nocancel:
       return transfer(a[0], false, host(preadv(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), static_cast<off_t>(a[3]))));
     case B_pwritev: case B_pwritev_nocancel:
-      return transfer(a[0], true, host(pwritev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), static_cast<off_t>(a[3]))));
+      return transfer(a[0], true, host(positioned_writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), static_cast<off_t>(a[3]))));
     // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
     case B_guarded_write_np: {
       if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
@@ -1606,7 +1620,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return transfer(a[0], true, host(write(static_cast<int>(a[0]), gp<void>(a[2]), a[3])));
     }
     case B_guarded_pwrite_np:
-      return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
+      return transfer(a[0], true, host(positioned_write(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
     case B_guarded_writev_np: {
       if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
       nosigpipe::Quiet quiet(static_cast<int>(a[0]));

@@ -35,3 +35,13 @@ class Business(unittest.TestCase):
                     self.assertIn("frame=12", call.args)
                 if call.args[0] == "type":
                     self.assertIn(call.args[1], ("text=:", "text=edit orchard.txt"))
+
+    def test_scroll_only_retries_on_start_page(self):
+        row = business.samples()[2]
+        for extra, count in [(["Widgets"], 3), (["An Empty Widget"], 1), ([], 1)]:
+            device = Mock()
+            labels = ["How it works", "Assets"] + extra
+            device.call.return_value = dict(app=row["bundle"], width=1078, height=1568, frame=1,
+                                            texts=[dict(text=t) for t in labels])
+            business.run_task(device, row, False, Mock(), batch.Blocked)
+            self.assertEqual(sum(c.args[0] == "swipe" for c in device.call.call_args_list), count)

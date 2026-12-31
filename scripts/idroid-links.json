@@ -1,0 +1,24 @@
+{
+  "inbound": [
+    {
+      "upstream": "40aed2987a4449a14f8ded4c92d51e0b48882e58",
+      "local": "7684ea5143c9ce34f1dc2b315e8846542f404feb",
+      "scope": "whole",
+      "requires": []
+    },
+    {
+      "upstream": "d11f835fd90f8532c737bb72b5aa9f26938b851b",
+      "local": "889743c1b1030a0726868447cc26f922341547ba",
+      "scope": "VOL_CAP_FMT_DECMPFS_COMPRESSION only",
+      "requires": ["40aed2987a4449a14f8ded4c92d51e0b48882e58"]
+    }
+  ],
+  "outbound": [
+    {
+      "local": "ae1d40514aff24c628d09df101525ecdff4e3d12",
+      "abi": "renamenofollow",
+      "title": "abi: check both symlink parents under RENAME_NOFOLLOW_ANY",
+      "pr": 6059
+    }
+  ]
+}

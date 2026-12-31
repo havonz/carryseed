@@ -23,3 +23,4 @@ c71b5a6852e02772bb95f0dacbb0400783961155	adapt	docs/testing/0.18.0-backports.md 
 8f95ea97f460a1157334ebcc351872523e93fadc	take	docs/testing/0.18.0-backports.md #3516
 c580108d6c29a4c9bd094ffca2883db00e46633c	defer	docs/testing/0.18.0-backports.md #3807
 0f67e7b4e8316df1e6ff86f2c60a934dc0573dd6	take	docs/testing/0.18.0-backports.md #4160
+40aed2987a4449a14f8ded4c92d51e0b48882e58	take	docs/testing/0.18.4-patches.md #4101, with compression capability correction from #5166

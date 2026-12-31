@@ -611,11 +611,12 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
         case 0x20000: {
           // capabilities: format, interfaces (valid masks then values)
           // As APFS on iOS: persistent ids, symlinks, hard links, sparse, zero runs, case
-          // sensitive and preserving, fast statfs, 2TB, hidden files, decmpfs, 64-bit ids.
+          // sensitive and preserving, fast statfs, 2TB, hidden files, 64-bit ids.
+          // Do not advertise VOL_CAP_FMT_DECMPFS_COMPRESSION: reads have no decoder.
           // Omit VOL_CAP_FMT_PATH_FROM_ID (0x4000) on macOS where ATTR_CMN_PARENTID returns 2
           // so LaunchServices and NSURL bookmarks store real paths instead of collapsing to "/".
           const uint32_t fmt_caps = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 |
-                                    0x2000 | (d::g_macos_ssv ? 0u : 0x4000u) | 0x10000 | 0x20000 |
+                                    0x2000 | (d::g_macos_ssv ? 0u : 0x4000u) | 0x20000 |
                                     (sealed_sys ? 0x02000000u /*VOL_CAP_FMT_SEALED*/ : 0u);
           uint32_t caps[8] = {fmt_caps,
                               0x2 | 0x8 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x10000 | 0x40000 |
@@ -1559,6 +1560,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_setxattr: case B_fsetxattr: {
       char nm[256];
       if ((e = xattr_name(gstr(a[1]), nm, sizeof nm))) { *out = Sys::fail(e); return true; }
+      // decmpfs's attribute, as on a file system without it (XNU: ENOTSUP): nothing here
+      // decompresses a read. AppleFSCompression writes it first, before it truncates the file
+      // and sets UF_COMPRESSED, so a refusal here leaves the file whole (pkgbuild's BOM).
+      if (!strcmp(nm, "user.com.apple.decmpfs")) { *out = Sys::fail(d::ENOTSUP_); return true; }
       // Darwin sys/xattr.h: CREATE and REPLACE are 2 and 4. Let the
       // host check existence in the same operation that writes the value.
       if ((a[5] & 6) == 6) { *out = Sys::fail(d::EINVAL_); return true; }

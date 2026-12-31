@@ -100,3 +100,35 @@ An artifact expiring or a scheduled job succeeding never advances the cursor.
 See [the regression lab](../tests/apps/README.md) for the reverse path. Use
 `scripts/idroid-export.py` to prepare a selected source-only patch and local
 PR draft after checking the latest upstream tests and running a reproducer.
+
+## Bidirectional review
+
+Use a full Carryseed checkout and run the following after fetching the upstream mirror.
+
+```sh
+python3 scripts/idroid-flow.py --out work/patch-review
+```
+
+This runs the inbound scanner and writes flow.json alongside its report.
+The weekly workflow uses the same command. The immutable fork point in
+scripts/idroid-fork stays separate from the moving review cursor. Signed
+single-parent L1 commits and new portable test files are considered for
+export. A candidate passes a text and path check and applies to a temporary
+upstream index. A mixed kernel change requires review. Inspect the source
+commit for dependencies, later local fixes and duplicated upstream behavior.
+File names and a clean application cannot prove novelty or correctness.
+
+Record selected imports and contributions in scripts/idroid-links.json.
+An import links the full upstream and local SHAs, its scope and any earlier
+prerequisites. Keep the Upstream-commit trailer even when adapting a subset.
+Use a non-squashing merge to retain recorded commit IDs. A partial import
+leaves the original mixed change available for review. Later edits matching
+distinctive names are hints for human review. Only explicit prerequisites
+are enforced by ancestry checks.
+
+For a tracked ABI export keep its source commit and test name pinned. Leave
+pr null until an authorized submission exists. Enter the numeric iDroid PR
+after submission. With --refresh, gh reads that PR's draft, open, closed or
+merged state. The weekly job can refresh these links with read-only access.
+No unsubmitted patch is sent. See the [0.18.4 validation](testing/0.18.4-patches.md)
+for the local regression and export command.

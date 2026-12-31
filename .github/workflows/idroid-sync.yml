@@ -25,9 +25,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: python3 scripts/test-idroid-sync.py
       - run: python3 -m unittest discover -s tests/apps
-      - run: bash -n scripts/build-ikernel.sh && bash -n scripts/build-idroid-lab.sh
+      - run: bash -n scripts/build-ikernel.sh && bash -n scripts/build-idroid-lab.sh && bash -n scripts/idroid-roundtrip.sh
       - name: Fetch upstream without a working tree
         run: |
           git clone --bare --single-branch --branch main --no-tags \
@@ -35,7 +36,10 @@ jobs:
       - name: Check each candidate against the same Carryseed commit
         shell: bash
         run: |
-          python3 scripts/idroid-sync.py --out work/backports | tee "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          python3 scripts/idroid-flow.py --out work/backports ${GH_TOKEN:+--refresh} | tee "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
       - uses: actions/upload-artifact@v7
         with:
           name: idroid-backports

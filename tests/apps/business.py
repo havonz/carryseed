@@ -23,12 +23,16 @@ def run_task(device, row, reopen, wait, blocked):
     if row not in samples():
         raise blocked("unverified_recipe")
 
-    def act(op, *args, label=None):
+    def current():
         s = device.call("screen", "image=false")
         if s.get("app") != row["bundle"]:
             raise blocked("foreground_changed")
         if (s.get("width"), s.get("height")) != (1078, 1568):
             raise blocked("unexpected_layout")
+        return s
+
+    def act(op, *args, label=None):
+        s = current()
         if label and label not in [word["text"] for word in s.get("texts", [])]:
             raise blocked("screen_changed")
         if op in ("tap", "swipe"):
@@ -47,6 +51,7 @@ def run_task(device, row, reopen, wait, blocked):
             except RuntimeError as e:
                 if attempt == 2 or "nothing was done" not in str(e):
                     raise
+                time.sleep(.6)
 
     bundle = row["bundle"]
     if bundle == PILOT[0][0]:
@@ -87,9 +92,17 @@ def run_task(device, row, reopen, wait, blocked):
     else:
         wait("Widgets")
         wait("How it works")
-        act("swipe", "x=401", "y=1330", "x1=401", "y1=420", label="How it works")
+        # A swipe during the initial transition can leave the list at the top.
+        # Only repeat the scroll when both header labels are still present.
+        for attempt in range(3):
+            act("swipe", "x=401", "y=1330", "x1=401", "y1=420", label="How it works")
+            time.sleep(1)
+            words = {t["text"] for t in current()["texts"]}
+            if "An Empty Widget" in words or not {"Widgets", "How it works"} <= words:
+                break
         tap("An Empty Widget")
         wait("Layout")
+        time.sleep(1)  # The template editor slides in over the list.
         tap("Assets", 730, 110)
         wait("Widget Preview")
         wait("Your next idea")

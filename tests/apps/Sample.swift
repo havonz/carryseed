@@ -17,6 +17,18 @@ struct Sample {
     func write(_ token: String) throws {
         let data = bytes(token)
         let temp = url.appendingPathExtension("temp")
+        if Bundle.main.bundleIdentifier!.hasPrefix("org.carryseed.append.") {
+            // Append a record with a placeholder, then fill in the header without moving EOF.
+            let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0o600)
+            guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+            defer { close(fd) }
+            var record = data
+            record.resetBytes(in: 0..<4)
+            let written = record.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
+            let patched = data.withUnsafeBytes { Darwin.pwrite(fd, $0.baseAddress!, 4, 0) }
+            guard written == size, patched == 4 else { throw CocoaError(.fileWriteUnknown) }
+            return
+        }
         switch kind {
         case 0: try data.write(to: url, options: .atomic)
         case 1:
